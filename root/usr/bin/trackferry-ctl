@@ -1,0 +1,542 @@
+#!/bin/sh
+# TrackFerry LuCI 控制工具：UCI 读取、配置生成、服务状态、防火墙、更新调度
+# 所有对外输出为 JSON（除 cat/config 子命令），供 LuCI 的 fs.exec 调用
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UCI_FILE="${TRACKFERRY_UCI:-/etc/config/trackferry}"
+RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
+INIT=/etc/init.d/trackferry
+CTL_BIN=/usr/bin/trackferry-download
+PKG_NAME=trackferry
+
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+
+# ---------- 基础工具 ----------
+uci_get() {
+	local sec="$1" key="$2" def="$3" v=""
+	if command -v uci >/dev/null 2>&1; then
+		v=$(uci -q get "trackferry.$sec.$key" 2>/dev/null)
+	else
+		v=$(awk -v sec="$sec" -v key="$key" '
+			$1 == "config" { gsub(/[\047\042]/, "", $3); cur = $3 }
+			$1 == "option" && cur == sec {
+				gsub(/[\047\042]/, "", $2); gsub(/[\047\042]/, "", $3)
+				if ($2 == key) { print $3; exit }
+			}
+		' "$UCI_FILE" 2>/dev/null)
+	fi
+	[ -n "$v" ] && printf '%s' "$v" || printf '%s' "$def"
+}
+
+json_stream() {
+	awk '
+	BEGIN { ORS = "" }
+	{
+		line = $0
+		gsub(/\033\[[0-9;?]*[A-Za-z]/, "", line)
+		gsub(/\033/, "", line)
+		if (NR > 1) printf "\\n"
+		for (i = 1; i <= length(line); i++) {
+			c = substr(line, i, 1)
+			if (c == "\\") printf "\\\\"
+			else if (c == "\"") printf "\\\""
+			else if (c == "\t") printf "\\t"
+			else if (c == "\r") printf "\\r"
+			else printf "%s", c
+		}
+	}'
+}
+
+json_escape() {
+	printf '%s' "$1" | json_stream
+}
+
+yaml_quote() {
+	s=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
+	printf '"%s"' "$s"
+}
+
+bool_yaml() {
+	case "$1" in 1|true|on|yes|enable) echo true ;; *) echo false ;; esac
+}
+
+yaml_list() {
+	local out="" item
+	local oldifs="$IFS"; IFS=','
+	set -f
+	for item in $1; do
+		# 去掉首尾空白
+		item=$(printf '%s' "$item" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+		[ -z "$item" ] && continue
+		[ -n "$out" ] && out="$out,"
+		out="$out$(yaml_quote "$item")"
+	done
+	set +f
+	IFS="$oldifs"
+	printf '%s' "$out"
+}
+
+get_lan_ip() {
+	local ip=""
+	if command -v ip >/dev/null 2>&1; then
+		ip=$(ip -4 route get 1.1.1.1 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="src") print $(i+1); exit}')
+	fi
+	[ -z "$ip" ] && command -v uci >/dev/null 2>&1 && ip=$(uci -q get network.lan.ipaddr 2>/dev/null | cut -d/ -f1)
+	[ -z "$ip" ] && command -v ifconfig >/dev/null 2>&1 && ip=$(ifconfig br-lan 2>/dev/null | awk '/inet /{sub(/addr:/,"");print $2;exit}' | cut -d: -f1)
+	printf '%s' "$ip"
+}
+
+port_of() {
+	printf '%s' "$1" | sed 's/^.*://'
+}
+
+binary_path() { uci_get main binary_path '/usr/bin/trackferry-bin'; }
+data_dir()    { uci_get main data_dir '/etc/trackferry/data'; }
+cache_dir()   { uci_get main cache_dir '/etc/trackferry/cache'; }
+config_dir()  { uci_get main config_dir '/etc/trackferry/conf'; }
+config_file() { printf '%s/config.yaml' "$(config_dir)"; }
+
+# ---------- 生成 config.yaml 与 /cache 软链 ----------
+do_prepare() {
+	local bdir ddir cdir cf listen tv pub
+	local cache_link="${TRACKFERRY_CACHE_LINK:-/cache}"
+	bdir=$(config_dir); ddir=$(data_dir); cdir=$(cache_dir); cf=$(config_file)
+	mkdir -p "$bdir" "$ddir" "$cdir" "$RUN_DIR" 2>/dev/null || {
+		echo "无法创建目录，请检查磁盘或挂载点"; return 1
+	}
+
+	# 与用户原生部署一致：/cache 指向自定义缓存目录
+	if [ -L "$cache_link" ]; then
+		ln -sfn "$cdir" "$cache_link" 2>/dev/null || true
+	elif [ ! -e "$cache_link" ]; then
+		ln -s "$cdir" "$cache_link" 2>/dev/null || true
+	else
+		logger -t "$PKG_NAME" "$cache_link 已存在且不是软链，跳过创建，缓存仍使用 $cdir" 2>/dev/null || true
+	fi
+
+	listen=$(uci_get main listen ':18561')
+	tv=$(uci_get main tv_listen ':18562')
+	pub=$(uci_get main public_base_url '')
+	if [ -z "$pub" ]; then
+		local lan_ip; lan_ip=$(get_lan_ip)
+		[ -n "$lan_ip" ] && pub="http://${lan_ip}:$(port_of "$listen")"
+	fi
+
+	{
+		echo "# 由 luci-app-trackferry 自动生成，请勿手工编辑"
+		echo "listen: $(yaml_quote "$listen")"
+		echo "tv_listen: $(yaml_quote "$tv")"
+		echo "takeover_speakers: [$(yaml_list "$(uci_get main takeover_speakers '*')")]"
+		echo "update_check: true"
+		echo "cast: $(bool_yaml "$(uci_get main cast '1')")"
+		[ -n "$pub" ] && echo "public_base_url: $(yaml_quote "$pub")"
+		local feiniu music mv ffmpeg holiday
+		feiniu=$(uci_get main feiniu_url ''); [ -n "$feiniu" ] && echo "feiniu_url: $(yaml_quote "$feiniu")"
+		music=$(uci_get main music_dir '');  [ -n "$music" ] && echo "music_dir: $(yaml_quote "$music")"
+		mv=$(uci_get main mv_dir '');        [ -n "$mv" ] && echo "mv_dir: $(yaml_quote "$mv")"
+		ffmpeg=$(uci_get main ffmpeg '');    [ -n "$ffmpeg" ] && echo "ffmpeg: $(yaml_quote "$ffmpeg")"
+		holiday=$(uci_get main holiday_url ''); [ -n "$holiday" ] && echo "holiday_url: $(yaml_quote "$holiday")"
+		echo "data_dir: $(yaml_quote "$ddir")"
+	} > "$cf"
+	chmod 0644 "$cf"
+	printf '%s' "$cf"
+}
+
+# ---------- 崩溃统计与进程指标 ----------
+crash_count() {
+	local win="$1" now ts cnt=0
+	[ -f "$RUN_DIR/crash_times" ] || { echo 0; return; }
+	now=$(date +%s)
+	while read -r ts; do
+		[ -n "$ts" ] || continue
+		if [ "$((now - ts))" -le "$win" ] 2>/dev/null; then cnt=$((cnt + 1)); fi
+	done < "$RUN_DIR/crash_times"
+	echo "$cnt"
+}
+
+proc_metrics() {
+	local pid="$1" cpu="0" mempct="0" threads="0" rss="0" vms="0"
+	local st j1 j2 hz="100" u1 u2 pages ps memtotal
+	[ -n "$pid" ] && [ -d "/proc/$pid" ] || { echo 'cpu=0 rss=0 vms=0 threads=0 mempct=0'; return; }
+
+	# CPU：用 /proc/uptime 计时（BusyBox date 不支持 %N），采样 1 秒
+	if [ -r "/proc/$pid/stat" ] && [ -r /proc/uptime ]; then
+		st=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null)
+		j1=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
+		u1=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+		sleep 1
+		st=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null)
+		j2=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
+		u2=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+		if command -v getconf >/dev/null 2>&1; then
+			hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+		fi
+		[ -n "$hz" ] && [ "$hz" -gt 0 ] 2>/dev/null || hz=100
+		if [ -n "$j1" ] && [ -n "$j2" ] && [ -n "$u1" ] && [ -n "$u2" ]; then
+			cpu=$(awk -v d="$((j2 - j1))" -v h="$hz" -v t0="$u1" -v t1="$u2" \
+				'BEGIN{ dt=t1-t0; if(dt>0) printf "%.1f", d/h/dt*100; else printf "0.0" }')
+		fi
+	fi
+
+	if [ -r "/proc/$pid/status" ]; then
+		rss=$(awk '/^VmRSS:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+		vms=$(awk '/^VmSize:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+		threads=$(awk '/^Threads:/{print $2}' "/proc/$pid/status" 2>/dev/null)
+	fi
+	if [ -z "$rss" ] && [ -r "/proc/$pid/statm" ]; then
+		pages=$(awk '{print $2}' "/proc/$pid/statm" 2>/dev/null)
+		ps=4096
+		command -v getconf >/dev/null 2>&1 && ps=$(getconf PAGESIZE 2>/dev/null || echo 4096)
+		[ -n "$pages" ] && [ -n "$ps" ] && rss=$((pages * ps / 1024))
+	fi
+	if [ -z "$threads" ] && [ -d "/proc/$pid/task" ]; then
+		threads=$(ls -1 "/proc/$pid/task" 2>/dev/null | wc -l)
+	fi
+	[ -n "$rss" ] || rss=0
+	[ -n "$vms" ] || vms=0
+	[ -n "$threads" ] || threads=0
+
+	memtotal=$(awk '/^MemTotal:/{print $2}' /proc/meminfo 2>/dev/null)
+	if [ -n "$memtotal" ] && [ "$memtotal" -gt 0 ] 2>/dev/null; then
+		mempct=$(awk -v k="$rss" -v t="$memtotal" 'BEGIN{ printf "%.1f", k*100/t }')
+	fi
+	echo "cpu=$cpu rss=$rss vms=$vms threads=$threads mempct=$mempct"
+}
+
+fmt_uptime() {
+	local s="$1" d h m
+	[ -n "$s" ] && [ "$s" -gt 0 ] 2>/dev/null || { echo '0秒'; return; }
+	d=$((s / 86400)); h=$((s % 86400 / 3600)); m=$((s % 3600 / 60)); s=$((s % 60))
+	local out=""
+	[ "$d" -gt 0 ] && out="${out}${d}天"
+	[ "$h" -gt 0 ] && out="${out}${h}小时"
+	[ "$m" -gt 0 ] && out="${out}${m}分"
+	[ -z "$out" ] && out="${s}秒"
+	printf '%s' "$out"
+}
+
+run_timeout() {
+	local secs="$1"; shift
+	if command -v timeout >/dev/null 2>&1; then timeout "$secs" "$@"; else "$@"; fi
+}
+
+installed_version() {
+	local bin ver
+	bin=$(binary_path)
+	if [ -x "$bin" ]; then
+		ver=$(TRACKFERRY_CONFIG="$(config_file)" run_timeout 5 "$bin" version 2>/dev/null | head -n 1)
+		if [ -n "$ver" ]; then
+			printf '%s' "$ver" | sed -E 's/.*[Vv]?([0-9]+\.[0-9]+\.[0-9]+).*/\1/'
+			return
+		fi
+	fi
+	[ -f "$RUN_DIR/installed_version" ] && cat "$RUN_DIR/installed_version"
+}
+
+# ---------- 子命令 ----------
+do_status() {
+	local bin bpid spid state uptime_s uptime_txt m
+	local cpu="0" mem="0 KB" mempct="0" threads="0" rss="0" vms="0"
+	local crash_th win delay max_retry auto_restart crashes consec
+	local enabled="false" running="false" listen tv pub arch ver
+
+	bin=$(binary_path)
+	listen=$(uci_get main listen ':18561')
+	tv=$(uci_get main tv_listen ':18562')
+	pub=$(uci_get main public_base_url '')
+	if [ -z "$pub" ]; then
+		local lan_ip; lan_ip=$(get_lan_ip)
+		[ -n "$lan_ip" ] && pub="http://${lan_ip}:$(port_of "$listen")"
+	fi
+	crash_th=$(uci_get guard crash_threshold '5')
+	win=$(uci_get guard crash_window '300')
+	delay=$(uci_get guard restart_delay '3')
+	max_retry=$(uci_get guard max_retries '10')
+	auto_restart=$(uci_get guard auto_restart '1')
+
+	state=$(cat "$RUN_DIR/state" 2>/dev/null || echo stopped)
+	[ -z "$state" ] && state=stopped
+	bpid=$(cat "$RUN_DIR/pid_binary" 2>/dev/null)
+	spid=$(cat "$RUN_DIR/pid" 2>/dev/null)
+
+	if [ -n "$bpid" ] && [ -d "/proc/$bpid" ]; then
+		running=true; state=running
+		m=$(proc_metrics "$bpid")
+		eval "$m"
+		mem=$(awk -v k="$rss" 'BEGIN{ if(k>=1024) printf "%.1f MB", k/1024; else printf "%d KB", k }')
+		local started; started=$(cat "$RUN_DIR/start_ts" 2>/dev/null)
+		uptime_s=0
+		[ -n "$started" ] && uptime_s=$(( $(date +%s) - started ))
+		uptime_txt=$(fmt_uptime "$uptime_s")
+	else
+		bpid=""
+		uptime_s=0; uptime_txt="0秒"
+		[ "$state" = "running" ] && state=stopped
+	fi
+
+	crashes=$(crash_count "$win")
+	consec=$(cat "$RUN_DIR/consecutive" 2>/dev/null || echo 0)
+	arch=$(uci_get update arch 'auto')
+	[ "$arch" = "auto" ] && arch=$(uname -m)
+	ver=$(installed_version)
+	if [ -x "$INIT" ]; then
+		"$INIT" enabled >/dev/null 2>&1 && enabled=true
+	fi
+
+	printf '{\n'
+	printf '  "running": %s,\n' "$running"
+	printf '  "enabled": %s,\n' "$enabled"
+	printf '  "state": "%s",\n' "$(json_escape "$state")"
+	printf '  "pid": "%s",\n' "$bpid"
+	printf '  "supervisor_pid": "%s",\n' "$(cat "$RUN_DIR/pid" 2>/dev/null)"
+	printf '  "cpu": "%s",\n' "$cpu"
+	printf '  "mem": "%s",\n' "$mem"
+	printf '  "mem_pct": "%s",\n' "$mempct"
+	printf '  "rss_kb": %s,\n' "$rss"
+	printf '  "processes": %s,\n' "$([ "$running" = true ] && echo 1 || echo 0)"
+	printf '  "threads": %s,\n' "$threads"
+	printf '  "uptime": "%s",\n' "$uptime_txt"
+	printf '  "uptime_sec": %s,\n' "$uptime_s"
+	printf '  "version": "%s",\n' "$(json_escape "$ver")"
+	printf '  "binary": "%s",\n' "$(json_escape "$bin")"
+	printf '  "config_file": "%s",\n' "$(json_escape "$(config_file)")"
+	printf '  "data_dir": "%s",\n' "$(json_escape "$(data_dir)")"
+	printf '  "cache_dir": "%s",\n' "$(json_escape "$(cache_dir)")"
+	printf '  "listen": "%s",\n' "$(json_escape "$listen")"
+	printf '  "tv_listen": "%s",\n' "$(json_escape "$tv")"
+	printf '  "web_url": "http://%s:%s",\n' "$(get_lan_ip)" "$(port_of "$listen")"
+	printf '  "public_base_url": "%s",\n' "$(json_escape "$pub")"
+	printf '  "arch": "%s",\n' "$(json_escape "$arch")"
+	printf '  "crashes": %s,\n' "$crashes"
+	printf '  "crash_threshold": %s,\n' "$crash_th"
+	printf '  "crash_window": %s,\n' "$win"
+	printf '  "restart_delay": %s,\n' "$delay"
+	printf '  "max_retries": %s,\n' "$max_retry"
+	printf '  "consecutive_restarts": %s,\n' "$consec"
+	printf '  "auto_restart": %s,\n' "$(bool_yaml "$auto_restart")"
+	printf '  "release_version": "%s",\n' "$(json_escape "$(uci_get update release_version 'latest')")"
+	printf '  "auto_update": %s\n' "$(bool_yaml "$(uci_get update auto_update '0')")"
+	printf '}\n'
+}
+
+fw_rule_exists() {
+	if command -v uci >/dev/null 2>&1; then
+		[ "$(uci -q get "firewall.$1" 2>/dev/null)" = "rule" ]
+	else
+		grep -qE "^config rule ['\"]?$1['\"]?" /etc/config/firewall 2>/dev/null
+	fi
+}
+
+do_ports() {
+	local web tv src
+	web=$(port_of "$(uci_get main listen ':18561')")
+	tv=$(port_of "$(uci_get main tv_listen ':18562')")
+	src=$(uci_get firewall src_zone 'lan')
+	printf '{\n'
+	printf '  "web_port": "%s",\n' "$web"
+	printf '  "tv_port": "%s",\n' "$tv"
+	printf '  "src_zone": "%s",\n' "$(json_escape "$src")"
+	printf '  "rules": {\n'
+	printf '    "web": %s,\n' "$(fw_rule_exists allow_trackferry_web && echo true || echo false)"
+	printf '    "tv": %s,\n' "$(fw_rule_exists allow_trackferry_tv && echo true || echo false)"
+	printf '    "mdns": %s,\n' "$(fw_rule_exists allow_trackferry_mdns && echo true || echo false)"
+	printf '    "ssdp": %s\n' "$(fw_rule_exists allow_trackferry_ssdp && echo true || echo false)"
+	printf '  },\n'
+	printf '  "firewall_config": %s\n' "$([ -f /etc/config/firewall ] && echo true || echo false)"
+	printf '}\n'
+}
+
+set_fw_rule() {
+	local name="$1" enabled="$2" src="$3" port="$4" proto="$5"
+	uci -q delete "firewall.allow_trackferry_$name"
+	if [ "$enabled" = "1" ]; then
+		uci set "firewall.allow_trackferry_$name=rule"
+		uci set "firewall.allow_trackferry_$name.name=Allow-TrackFerry-$name"
+		uci set "firewall.allow_trackferry_$name.src=$src"
+		uci set "firewall.allow_trackferry_$name.dest_port=$port"
+		uci set "firewall.allow_trackferry_$name.proto=$proto"
+		uci set "firewall.allow_trackferry_$name.target=ACCEPT"
+	fi
+}
+
+do_ports_action() {
+	local action="$1" src tv
+	command -v uci >/dev/null 2>&1 || { echo '{"ok":false,"msg":"缺少 uci"}'; return 1; }
+	src=$(uci_get firewall src_zone 'lan')
+	tv=$(port_of "$(uci_get main tv_listen ':18562')")
+	case "$action" in
+		open)
+			set_fw_rule web 1 "$src" "$(port_of "$(uci_get main listen ':18561')")" tcp
+			[ "$tv" != "off" ] && [ -n "$tv" ] && set_fw_rule tv 1 "$src" "$tv" tcp
+			set_fw_rule mdns 1 "$src" 5353 udp
+			set_fw_rule ssdp 1 "$src" 1900 udp
+			uci commit firewall
+			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+			;;
+		close)
+			set_fw_rule web 0; set_fw_rule tv 0; set_fw_rule mdns 0; set_fw_rule ssdp 0
+			uci commit firewall
+			/etc/init.d/firewall reload >/dev/null 2>&1 || true
+			;;
+		*) echo '{"ok":false,"msg":"未知操作"}'; return 1 ;;
+	esac
+	echo '{"ok":true,"msg":"防火墙规则已更新"}'
+}
+
+do_logs() {
+	local lines="${1:-300}" f tmpf="$RUN_DIR/.logs-merged.$$"
+	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=300
+	: > "$tmpf"
+	for f in "$RUN_DIR/console.log" "$RUN_DIR/events.log" "$RUN_DIR/update.log"; do
+		[ -f "$f" ] || continue
+		case "$f" in
+			*console.log) awk '{print "[app] " $0}' "$f" 2>/dev/null ;;
+			*events.log)  awk '{print "[daemon] " $0}' "$f" 2>/dev/null ;;
+			*update.log)  awk '{print "[update] " $0}' "$f" 2>/dev/null ;;
+		esac >> "$tmpf"
+	done
+	tail -n "$lines" "$tmpf" > "$RUN_DIR/.logs-merged" 2>/dev/null || : > "$RUN_DIR/.logs-merged"
+	rm -f "$tmpf"
+	printf '{"log":"'
+	cat "$RUN_DIR/.logs-merged" | json_stream
+	printf '"}\n'
+}
+
+do_update_logs() {
+	local lines="${1:-200}" f="$RUN_DIR/update.log"
+	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=200
+	printf '{"log":"'
+	if [ -f "$f" ]; then tail -n "$lines" "$f" | json_stream; fi
+	printf '"}\n'
+}
+
+do_control() {
+	local act="$1" msg
+	[ -x "$INIT" ] || { printf '{"ok":false,"msg":"缺少 init 脚本"}'; return 1; }
+	case "$act" in
+		start)   do_prepare >/dev/null; "$INIT" start; msg="已启动" ;;
+		stop)    "$INIT" stop; msg="已停止" ;;
+		restart) do_prepare >/dev/null; "$INIT" restart; msg="已重启" ;;
+		enable)
+			"$INIT" enable
+			command -v uci >/dev/null 2>&1 && { uci set trackferry.main.enabled=1; uci commit trackferry; }
+			msg="已开启开机自启"
+			;;
+		disable)
+			"$INIT" disable
+			command -v uci >/dev/null 2>&1 && { uci set trackferry.main.enabled=0; uci commit trackferry; }
+			msg="已关闭开机自启"
+			;;
+		apply)
+			do_prepare >/dev/null || { printf '{"ok":false,"msg":"配置生成失败"}'; return 1; }
+			if [ "$(uci_get main enabled '1')" = "1" ]; then
+				"$INIT" enable >/dev/null 2>&1 || true
+			else
+				"$INIT" disable >/dev/null 2>&1 || true
+			fi
+			if [ "$(uci_get firewall auto_open '1')" = "1" ]; then do_ports_action open >/dev/null; fi
+			if [ "$(uci_get main enabled '1')" = "1" ]; then
+				"$INIT" restart >/dev/null 2>&1 || true
+			else
+				"$INIT" stop >/dev/null 2>&1 || true
+			fi
+			msg="配置已生成并应用"
+			;;
+		reset-crash)
+			rm -f "$RUN_DIR/crash_times" "$RUN_DIR/consecutive" "$RUN_DIR/crashed"
+			echo stopped > "$RUN_DIR/state"
+			msg="崩溃统计已清零"
+			;;
+		*) printf '{"ok":false,"msg":"未知动作"}'; return 1 ;;
+	esac
+	printf '{"ok":true,"msg":"%s"}\n' "$(json_escape "$msg")"
+}
+
+do_setup_code() {
+	local bin out cf reset_cmd
+	bin=$(binary_path)
+	cf=$(config_file)
+	if [ ! -x "$bin" ]; then echo '{"ok":false,"msg":"二进制不存在"}'; return 1; fi
+	out=$(TRACKFERRY_CONFIG="$cf" run_timeout 8 "$bin" setup-code 2>&1)
+	reset_cmd="TRACKFERRY_CONFIG=$cf $bin reset-admin"
+	# 官方二进制在 Docker 场景会提示 docker exec ... reset-admin，这里改为二进制模式命令
+	out=$(printf '%s' "$out" | sed "s|docker exec trackferry /trackferry reset-admin|$reset_cmd|g")
+	printf '{"ok":true,"output":"%s","reset_cmd":"%s"}\n' "$(json_escape "$out")" "$(json_escape "$reset_cmd")"
+}
+
+do_version() {
+	local ver; ver=$(installed_version)
+	printf '{"version":"%s"}\n' "$(json_escape "$ver")"
+}
+
+do_download() {
+	local target="$1" force="${2:-0}"
+	[ -x "$CTL_BIN" ] || { printf '{"ok":false,"msg":"缺少下载程序"}\n'; return 0; }
+	if [ -f "$RUN_DIR/download.pid" ] && [ -d "/proc/$(cat "$RUN_DIR/download.pid" 2>/dev/null)" ]; then
+		echo '{"ok":true,"started":false,"msg":"下载任务已在进行"}'; return 0
+	fi
+	rm -f "$RUN_DIR/download.json" "$RUN_DIR/download.pid"
+	if command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -b -S -m -p "$RUN_DIR/download.pid" -x "$CTL_BIN" -- --target "$target" --force "$force"
+	else
+		"$CTL_BIN" --target "$target" --force "$force" >/dev/null 2>&1 &
+		echo $! > "$RUN_DIR/download.pid"
+	fi
+	echo '{"ok":true,"started":true,"msg":"下载任务已启动"}'
+}
+
+do_download_status() {
+	if [ -f "$RUN_DIR/download.json" ]; then
+		cat "$RUN_DIR/download.json"
+	else
+		echo '{"status":"idle","percent":0,"downloaded":0,"total":0,"speed":"","msg":""}'
+	fi
+}
+
+do_download_cancel() {
+	local pid; pid=$(cat "$RUN_DIR/download.pid" 2>/dev/null)
+	if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+	rm -f "$RUN_DIR/download.pid"
+	echo '{"ok":true,"msg":"已取消"}'
+}
+
+do_releases() {
+	[ -x "$CTL_BIN" ] || { printf '{"ok":false,"msg":"缺少下载程序"}\n'; return 0; }
+	"$CTL_BIN" --list-releases || printf '{"ok":false,"msg":"无法获取发布版本，请检查网络或加速代理"}\n'
+	return 0
+}
+
+do_clear_logs() {
+	: > "$RUN_DIR/console.log" 2>/dev/null || true
+	: > "$RUN_DIR/events.log" 2>/dev/null || true
+	: > "$RUN_DIR/update.log" 2>/dev/null || true
+	: > "$RUN_DIR/.logs-merged" 2>/dev/null || true
+	echo '{"ok":true,"msg":"日志已清空"}'
+}
+
+do_config_show() {
+	[ -f "$(config_file)" ] || do_prepare >/dev/null
+	printf '{"config":"'
+	cat "$(config_file)" | json_stream
+	printf '"}\n'
+}
+
+case "$1" in
+	prepare)    do_prepare ;;
+	status)     do_status ;;
+	ports)      do_ports ;;
+	ports-open) do_ports_action open ;;
+	ports-close) do_ports_action close ;;
+	logs)       do_logs "$2" ;;
+	update-logs) do_update_logs "$2" ;;
+	clear-logs) do_clear_logs ;;
+	start|stop|restart|enable|disable|apply|reset-crash) do_control "$1" ;;
+	setup-code) do_setup_code ;;
+	version)    do_version ;;
+	download)   do_download "$2" "$3" ;;
+	download-status) do_download_status ;;
+	download-cancel) do_download_cancel ;;
+	releases)   do_releases ;;
+	config)     do_config_show ;;
+	*) echo '{"ok":false,"msg":"用法: trackferry-ctl status|start|stop|restart|enable|disable|apply|ports|ports-open|ports-close|logs|update-logs|setup-code|version|download|download-status|download-cancel|releases|config|prepare"}'; exit 1 ;;
+esac

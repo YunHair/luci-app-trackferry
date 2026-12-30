@@ -1,0 +1,215 @@
+#!/bin/sh
+# TrackFerry 守护进程：崩溃窗口统计、自动重启延迟/次数限制、配置准备、日志收集
+# 由 /etc/init.d/trackferry 通过 procd 拉起；不要直接手工运行
+
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+UCI_FILE="${TRACKFERRY_UCI:-/etc/config/trackferry}"
+RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
+CTL="${TRACKFERRY_CTL:-/usr/bin/trackferry-ctl}"
+DOWNLOADER="${TRACKFERRY_DOWNLOADER:-/usr/bin/trackferry-download}"
+INIT="${TRACKFERRY_INIT:-/etc/init.d/trackferry}"
+STOPPING=0
+CHILD=""
+
+mkdir -p "$RUN_DIR" 2>/dev/null || true
+
+uci_get() {
+	local sec="$1" key="$2" def="$3" v=""
+	if command -v uci >/dev/null 2>&1; then
+		v=$(uci -q get "trackferry.$sec.$key" 2>/dev/null)
+	else
+		v=$(awk -v sec="$sec" -v key="$key" '
+			$1 == "config" { gsub(/[\047\042]/, "", $3); cur = $3 }
+			$1 == "option" && cur == sec {
+				gsub(/[\047\042]/, "", $2); gsub(/[\047\042]/, "", $3)
+				if ($2 == key) { print $3; exit }
+			}
+		' "$UCI_FILE" 2>/dev/null)
+	fi
+	[ -n "$v" ] && printf '%s' "$v" || printf '%s' "$def"
+}
+
+log_msg() {
+	local ts; ts=$(date '+%Y-%m-%d %H:%M:%S')
+	printf '%s %s\n' "$ts" "$1" >> "$RUN_DIR/events.log" 2>/dev/null || true
+	logger -t trackferry "$1" 2>/dev/null || true
+	if [ -f "$RUN_DIR/events.log" ] && [ "$(wc -l < "$RUN_DIR/events.log")" -gt 2000 ]; then
+		tail -n 1000 "$RUN_DIR/events.log" > "$RUN_DIR/events.log.tmp" 2>/dev/null && \
+			mv -f "$RUN_DIR/events.log.tmp" "$RUN_DIR/events.log"
+	fi
+}
+
+cleanup() {
+	STOPPING=1
+	echo stopped > "$RUN_DIR/state"
+	rm -f "$RUN_DIR/pid" "$RUN_DIR/pid_binary"
+	if [ -n "$CHILD" ] && [ -d "/proc/$CHILD" ]; then
+		local to=20 i=0
+		kill -TERM "$CHILD" 2>/dev/null || true
+		while [ "$i" -lt "$to" ] && [ -d "/proc/$CHILD" ]; do
+			sleep 1; i=$((i + 1))
+		done
+		[ -d "/proc/$CHILD" ] && kill -KILL "$CHILD" 2>/dev/null || true
+	fi
+	exit 0
+}
+trap cleanup TERM INT HUP
+
+prune_crashes() {
+	local win="$1" now ts
+	now=$(date +%s)
+	: > "$RUN_DIR/crash_times.new"
+	if [ -f "$RUN_DIR/crash_times" ]; then
+		while read -r ts; do
+			[ -n "$ts" ] || continue
+			if [ "$((now - ts))" -le "$win" ] 2>/dev/null; then echo "$ts"; fi
+		done < "$RUN_DIR/crash_times" >> "$RUN_DIR/crash_times.new"
+	fi
+	mv -f "$RUN_DIR/crash_times.new" "$RUN_DIR/crash_times"
+}
+
+crash_count() {
+	local win="$1" now ts cnt=0
+	[ -f "$RUN_DIR/crash_times" ] || { echo 0; return; }
+	now=$(date +%s)
+	while read -r ts; do
+		[ -n "$ts" ] || continue
+		if [ "$((now - ts))" -le "$win" ] 2>/dev/null; then cnt=$((cnt + 1)); fi
+	done < "$RUN_DIR/crash_times"
+	echo "$cnt"
+}
+
+dec10() {
+	local v; v=$(printf '%s' "$1" | sed 's/^0*//')
+	printf '%s' "${v:-0}"
+}
+
+maybe_auto_update() {
+	local on days ctime last now need hh mm cur_h cur_m cur_min tgt_min delta diff
+	on=$(uci_get update auto_update '0')
+	[ "$on" = "1" ] || return 0
+	[ -x "$DOWNLOADER" ] || return 0
+	days=$(dec10 "$(uci_get update check_days '1')")
+	ctime=$(uci_get update check_time '03:00')
+	[ "$days" -gt 0 ] 2>/dev/null || days=1
+	case "$ctime" in
+		[0-9][0-9]:[0-5][0-9]) ;;
+		*) ctime="03:00" ;;
+	esac
+	hh=$(dec10 "${ctime%%:*}")
+	mm=$(dec10 "${ctime##*:}")
+	need=$((days * 86400))
+	last=$(cat "$RUN_DIR/last_update_check" 2>/dev/null || echo 0)
+	[ -n "$last" ] || last=0
+	now=$(date +%s)
+	diff=$((now - last))
+	[ "$diff" -ge "$need" ] 2>/dev/null || return 0
+	cur_h=$(dec10 "$(date +%H)")
+	cur_m=$(dec10 "$(date +%M)")
+	cur_min=$((cur_h * 60 + cur_m))
+	tgt_min=$((hh * 60 + mm))
+	delta=$((cur_min - tgt_min))
+	[ "$delta" -lt 0 ] && delta=$((delta + 1440))
+	# 到达设定时刻后 60 分钟内执行；若已超过一个完整周期仍未检查则立即补检
+	if [ "$delta" -le 60 ] || [ "$diff" -ge "$((need + 86400))" ]; then
+		echo "$now" > "$RUN_DIR/last_update_check"
+		log_msg "自动更新检查开始（每 ${days} 天 ${ctime}）"
+		"$DOWNLOADER" --auto >> "$RUN_DIR/update.log" 2>&1 &
+	fi
+}
+
+echo $$ > "$RUN_DIR/pid"
+rm -f "$RUN_DIR/crashed" "$RUN_DIR/stopping"
+echo starting > "$RUN_DIR/state"
+
+while [ "$STOPPING" -eq 0 ]; do
+	BIN=$(uci_get main binary_path '/usr/bin/trackferry-bin')
+	DDIR=$(uci_get main data_dir '/etc/trackferry/data')
+	CDIR=$(uci_get main config_dir '/etc/trackferry/conf')
+	CF="$CDIR/config.yaml"
+	THRESHOLD=$(uci_get guard crash_threshold '5')
+	WINDOW=$(uci_get guard crash_window '300')
+	DELAY=$(uci_get guard restart_delay '3')
+	MAX_RETRY=$(uci_get guard max_retries '10')
+	AUTO_RESTART=$(uci_get guard auto_restart '1')
+	CONSEC=$(cat "$RUN_DIR/consecutive" 2>/dev/null || echo 0)
+	[ -n "$CONSEC" ] || CONSEC=0
+
+	prune_crashes "$WINDOW"
+	maybe_auto_update
+	CRASHES=$(crash_count "$WINDOW")
+
+	# 崩溃保护：统计窗口内崩溃次数超限，或超过最大重启次数，或关闭自动重启
+	if [ "$CRASHES" -ge "$THRESHOLD" ] 2>/dev/null; then
+		log_msg "崩溃保护触发：${WINDOW}秒内异常退出 ${CRASHES} 次（阈值 ${THRESHOLD}），停止自动重启"
+		echo crashed > "$RUN_DIR/state"
+		touch "$RUN_DIR/crashed"
+		break
+	fi
+	if [ "$MAX_RETRY" -gt 0 ] 2>/dev/null && [ "$CONSEC" -ge "$MAX_RETRY" ] 2>/dev/null; then
+		log_msg "达到最大连续重启次数 ${MAX_RETRY}，停止自动重启"
+		echo crashed > "$RUN_DIR/state"
+		touch "$RUN_DIR/crashed"
+		break
+	fi
+	if [ "$AUTO_RESTART" != "1" ] && [ "$CONSEC" -gt 0 ] 2>/dev/null; then
+		log_msg "自动重启已关闭，服务停止"
+		echo crashed > "$RUN_DIR/state"
+		touch "$RUN_DIR/crashed"
+		break
+	fi
+
+	if [ "$CONSEC" -gt 0 ] 2>/dev/null; then
+		log_msg "等待 ${DELAY} 秒后重启（第 ${CONSEC} 次，窗口内 ${CRASHES}/${THRESHOLD}）"
+		i=0
+		while [ "$i" -lt "$DELAY" ] && [ "$STOPPING" -eq 0 ]; do sleep 1; i=$((i + 1)); done
+		[ "$STOPPING" -ne 0 ] && break
+	fi
+
+	if [ ! -x "$BIN" ]; then
+		log_msg "二进制不存在或不可执行：$BIN，请先在『版本与更新』下载"
+		echo crashed > "$RUN_DIR/state"
+		touch "$RUN_DIR/crashed"
+		break
+	fi
+
+	"$CTL" prepare >/dev/null 2>&1 || { log_msg "配置生成失败"; sleep 5; continue; }
+	mkdir -p "$DDIR" 2>/dev/null || true
+	LOG_FILE="$RUN_DIR/console.log"
+	if [ -f "$LOG_FILE" ] && [ "$(wc -l < "$LOG_FILE")" -gt 1200 ]; then
+		tail -n 600 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv -f "$LOG_FILE.tmp" "$LOG_FILE"
+	fi
+
+	export TRACKFERRY_CONFIG="$CF"
+	TZ="$(uci -q get system.@system[0].timezone 2>/dev/null || true)"
+	export TZ="${TZ:-Asia/Shanghai}"
+	"$BIN" serve >> "$LOG_FILE" 2>&1 &
+	CHILD=$!
+	echo "$CHILD" > "$RUN_DIR/pid_binary"
+	echo "$(date +%s)" > "$RUN_DIR/start_ts"
+	echo running > "$RUN_DIR/state"
+	log_msg "TrackFerry 已启动 PID=$CHILD 配置=$CF 数据=$DDIR"
+
+	wait "$CHILD"
+	RC=$?
+	CHILD=""
+	rm -f "$RUN_DIR/pid_binary"
+	[ "$STOPPING" -ne 0 ] && break
+
+	RUN_SEC=$(( $(date +%s) - $(cat "$RUN_DIR/start_ts" 2>/dev/null || date +%s) ))
+	echo "$RC" > "$RUN_DIR/last_exit"
+	log_msg "TrackFerry 退出，退出码=$RC，运行时长=${RUN_SEC}秒"
+
+	if [ "$RUN_SEC" -ge "$WINDOW" ] 2>/dev/null; then
+		# 稳定运行超过统计窗口：清零连续重启与崩溃统计
+		echo 0 > "$RUN_DIR/consecutive"
+		: > "$RUN_DIR/crash_times"
+		continue
+	fi
+
+	echo "$((CONSEC + 1))" > "$RUN_DIR/consecutive"
+	echo "$(date +%s)" >> "$RUN_DIR/crash_times"
+done
+
+rm -f "$RUN_DIR/pid" "$RUN_DIR/pid_binary"
+exit 0
