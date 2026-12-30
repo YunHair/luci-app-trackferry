@@ -18,6 +18,11 @@ trap 'rm -rf "$TMP"' EXIT INT TERM
 
 POSTINST='#!/bin/sh
 [ -n "${IPKG_INSTROOT}" ] && exit 0
+# 立即执行初始化/迁移脚本（首次安装生成配置，升级仅补缺失项，不覆盖用户设置）
+if [ -f /etc/uci-defaults/99-trackferry ]; then
+	( . /etc/uci-defaults/99-trackferry )
+	rm -f /etc/uci-defaults/99-trackferry
+fi
 rm -f /tmp/luci-indexcache.*
 rm -rf /tmp/luci-modulecache/
 /etc/init.d/rpcd reload 2>/dev/null
