@@ -108,6 +108,9 @@ return view.extend({
 		this.node = body;
 		this.relSelect = relSelect;
 		this.archSelect = archSelect;
+		archSelect.addEventListener('change', function() {
+			self.persistArch(archSelect.value || 'auto');
+		});
 		this.refresh();
 		this.refreshProgress();
 		this.refreshUpdateLog();
@@ -148,12 +151,41 @@ return view.extend({
 		if (el) el.textContent = text;
 	},
 
+	// 目标架构改动后立即写入 uci，避免保存/刷新页面后跳回「自动检测」
+	persistArch: function(arch) {
+		var self = this;
+		arch = arch || 'auto';
+		var prev = self._savedArch || 'auto';
+		if (arch === prev) return Promise.resolve();
+		self._savingArch = arch;
+		self.archSelect.value = arch;
+		try { uci.set('trackferry', 'update', 'arch', arch); } catch (e) { /* 忽略本地状态同步失败 */ }
+		return tf.callCtl(['set-arch', arch]).then(function(res) {
+			self._savingArch = null;
+			if (res && res.ok === false) {
+				self.archSelect.value = prev;
+				try { uci.set('trackferry', 'update', 'arch', prev); } catch (e) { /* ignore */ }
+				tf.notify(res.msg || _('Failed to save target architecture'), true);
+				return;
+			}
+			self._savedArch = arch;
+		}).catch(function(e) {
+			self._savingArch = null;
+			self.archSelect.value = prev;
+			try { uci.set('trackferry', 'update', 'arch', prev); } catch (err) { /* ignore */ }
+			if (tf.isAuthError(e)) return;
+			tf.notify(_('Failed to save target architecture: ') + e.message, true);
+		});
+	},
+
 	refresh: function() {
 		var self = this;
 		var rel = uci.get('trackferry', 'update', 'release_version') || '';
 		var arch = uci.get('trackferry', 'update', 'arch') || 'auto';
 		if (rel) self.relSelect.value = rel;
-		self.archSelect.value = arch;
+		self._savedArch = arch;
+		// 正在保存目标架构时不回写，避免把刚选的架构又跳回旧值
+		if (!self._savingArch) self.archSelect.value = arch;
 
 		return tf.callCtl(['status']).then(function(s) {
 			var n = self.node;
