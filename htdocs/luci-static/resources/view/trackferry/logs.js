@@ -67,7 +67,7 @@ return view.extend({
 				]),
 				E('pre', { 'class': 'tf-log', 'id': 'tf-logs' }, [_('Loading…')]),
 				E('p', { 'class': 'tf-note' }, [
-					_('Structured runtime logs written by the TrackFerry binary; filter by topic or level. Download and update logs are on the Download & Update page.')
+					_('Runtime logs of the TrackFerry service, service lifecycle events and LuCI control actions; filter by topic, level or keyword. Download and update logs are on the Download & Update page.')
 				])
 			])
 		]);

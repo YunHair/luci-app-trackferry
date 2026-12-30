@@ -51,6 +51,19 @@ json_escape() {
 	printf '%s' "$1" | json_stream
 }
 
+# LuCI 操作日志：与官方二进制日志同格式追加到 control.jsonl（topic=控制）
+ctl_log() {
+	local level="$1" msg="$2" ts f="$RUN_DIR/control.jsonl"
+	ts=$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null)
+	case "$ts" in *%*|'') ts=$(date '+%Y-%m-%dT%H:%M:%S') ;; esac
+	ts=$(printf '%s' "$ts" | sed 's/\([+-][0-9][0-9]\)\([0-9][0-9]\)$/\1:\2/')
+	if [ -f "$f" ] && [ "$(wc -l < "$f" 2>/dev/null || echo 0)" -gt 500 ]; then
+		tail -n 300 "$f" > "$f.tmp" 2>/dev/null && mv -f "$f.tmp" "$f" 2>/dev/null
+	fi
+	printf '{"time":"%s","level":"%s","topic":"控制","message":"控制　%s"}\n' \
+		"$ts" "$level" "$(json_escape "$msg")" >> "$f" 2>/dev/null || true
+}
+
 yaml_quote() {
 	s=$(printf '%s' "$1" | sed 's/\\/\\\\/g; s/"/\\"/g')
 	printf '"%s"' "$s"
@@ -403,27 +416,80 @@ do_ports_action() {
 		*) echo '{"ok":false,"msg":"未知操作"}'; return 1 ;;
 	esac
 	echo '{"ok":true,"msg":"防火墙规则已更新"}'
+	if [ "$action" = "open" ]; then
+		ctl_log info "放行防火墙端口（Web / TV / mDNS / SSDP）"
+	else
+		ctl_log info "移除应用的防火墙规则"
+	fi
 }
 
 # 程序运行日志：优先读官方二进制的结构化环形日志（$DATA_DIR/events.jsonl，一行一条 JSON，
 # 含 level/topic/message/attrs，供前端按主题/级别筛选）；不存在时回退 console.log 纯文本。
+# 将守护进程的纯文本 events.log（YYYY-MM-DD HH:MM:SS 消息）转为同格式 JSONL（topic=服务）
+events_to_jsonl() {
+	awk '
+	function esc(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		gsub(/\r/, "", s)
+		return s
+	}
+	/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] / {
+		ts = $1 "T" $2
+		msg = $0
+		sub(/^[^ ]+ [^ ]+ /, "", msg)
+		lv = "info"
+		if (msg ~ /失败|不存在|不可执行|停止自动重启|达到最大连续重启/) lv = "error"
+		else if (msg ~ /退出，退出码=|重启/) lv = "warn"
+		printf "{\"time\":\"%s\",\"level\":\"%s\",\"topic\":\"服务\",\"message\":\"服务　%s\"}\n", ts, lv, esc(msg)
+	}' "$1" 2>/dev/null
+}
+
+# 程序运行日志：合并 官方二进制结构化日志(events.jsonl) + LuCI 操作日志(control.jsonl)
+# + 守护进程事件(events.log)，统一输出 JSONL（time/level/topic/message），按时间排序取最近 N 条；
+# 三者都不存在时回退 console.log 纯文本。
 do_logs() {
-	local lines="${1:-300}" ddir src content
+	local lines="${1:-300}" ddir src="" tmp="$RUN_DIR/.logs.$$" content
 	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=300
 	ddir=$(data_dir)
+	: > "$tmp" 2>/dev/null || { printf '{"format":"text","log":""}\n'; return 0; }
 	if [ -r "$ddir/events.jsonl" ] || [ -r "$ddir/events.jsonl.1" ]; then
 		src="jsonl"
-		content=$(
-			{
-				[ -r "$ddir/events.jsonl.1" ] && cat "$ddir/events.jsonl.1" 2>/dev/null
-				[ -r "$ddir/events.jsonl" ] && cat "$ddir/events.jsonl" 2>/dev/null
-			} | tail -n "$lines"
-		)
-	else
-		src="text"
-		content=$(tail -n "$lines" "$RUN_DIR/console.log" 2>/dev/null)
+		{
+			[ -r "$ddir/events.jsonl.1" ] && cat "$ddir/events.jsonl.1" 2>/dev/null
+			[ -r "$ddir/events.jsonl" ] && cat "$ddir/events.jsonl" 2>/dev/null
+		} >> "$tmp"
 	fi
-	printf '{"format":"%s","log":"' "$src"
+	if [ -s "$RUN_DIR/control.jsonl" ]; then
+		src="jsonl"
+		cat "$RUN_DIR/control.jsonl" >> "$tmp" 2>/dev/null
+	fi
+	if [ -s "$RUN_DIR/events.log" ]; then
+		src="jsonl"
+		events_to_jsonl "$RUN_DIR/events.log" >> "$tmp"
+	fi
+	if [ -z "$src" ]; then
+		content=$(tail -n "$lines" "$RUN_DIR/console.log" 2>/dev/null)
+		rm -f "$tmp"
+		printf '{"format":"text","log":"'
+		printf '%s' "$content" | json_stream
+		printf '"}\n'
+		return 0
+	fi
+	content=$(
+		LC_ALL=C awk '
+		{
+			t = "0000-00-00 00:00:00"
+			if (match($0, /"time":"[0-9T:+-]+"/)) {
+				t = substr($0, RSTART + 8, RLENGTH - 9)
+				gsub(/T/, " ", t)
+				t = substr(t, 1, 19)
+			}
+			print t "\t" $0
+		}' "$tmp" | LC_ALL=C sort | cut -f2- | tail -n "$lines"
+	)
+	rm -f "$tmp"
+	printf '{"format":"jsonl","log":"'
 	printf '%s' "$content" | json_stream
 	printf '"}\n'
 }
@@ -437,24 +503,27 @@ do_update_logs() {
 }
 
 do_control() {
-	local act="$1" msg
+	local act="$1" msg label
 	[ -x "$INIT" ] || { printf '{"ok":false,"msg":"缺少 init 脚本"}'; return 1; }
 	case "$act" in
-		start)   do_prepare >/dev/null; "$INIT" start; msg="已启动" ;;
-		stop)    "$INIT" stop; msg="已停止" ;;
-		restart) do_prepare >/dev/null; "$INIT" restart; msg="已重启" ;;
+		start)   label="启动服务"; do_prepare >/dev/null; "$INIT" start; msg="已启动" ;;
+		stop)    label="停止服务"; "$INIT" stop; msg="已停止" ;;
+		restart) label="重启服务"; do_prepare >/dev/null; "$INIT" restart; msg="已重启" ;;
 		enable)
+			label="开启开机自启"
 			"$INIT" enable
 			command -v uci >/dev/null 2>&1 && { uci set trackferry.main.enabled=1; uci commit trackferry; }
 			msg="已开启开机自启"
 			;;
 		disable)
+			label="关闭开机自启"
 			"$INIT" disable
 			command -v uci >/dev/null 2>&1 && { uci set trackferry.main.enabled=0; uci commit trackferry; }
 			msg="已关闭开机自启"
 			;;
 		apply)
-			do_prepare >/dev/null || { printf '{"ok":false,"msg":"配置生成失败"}'; return 1; }
+			label="保存配置并应用"
+			do_prepare >/dev/null || { ctl_log error "保存配置并应用失败：配置生成失败"; printf '{"ok":false,"msg":"配置生成失败"}'; return 1; }
 			if [ "$(uci_get main enabled '1')" = "1" ]; then
 				"$INIT" enable >/dev/null 2>&1 || true
 			else
@@ -469,12 +538,14 @@ do_control() {
 			msg="配置已生成并应用"
 			;;
 		reset-crash)
+			label="清零崩溃统计"
 			rm -f "$RUN_DIR/crash_times" "$RUN_DIR/consecutive" "$RUN_DIR/crashed"
 			echo stopped > "$RUN_DIR/state"
 			msg="崩溃统计已清零"
 			;;
 		*) printf '{"ok":false,"msg":"未知动作"}'; return 1 ;;
 	esac
+	ctl_log info "$label"
 	printf '{"ok":true,"msg":"%s"}\n' "$(json_escape "$msg")"
 }
 
@@ -510,6 +581,11 @@ do_download() {
 		"$CTL_BIN" $args >/dev/null 2>&1 &
 		echo $! > "$RUN_DIR/download.pid"
 	fi
+	if [ -n "$arch" ] && [ "$arch" != "auto" ] && [ "$arch" != "AUTO" ]; then
+		ctl_log info "开始下载并安装 ${target}（架构 ${arch}）"
+	else
+		ctl_log info "开始下载并安装 ${target}（架构 自动识别）"
+	fi
 	echo '{"ok":true,"started":true,"msg":"下载任务已启动"}'
 }
 
@@ -525,6 +601,7 @@ do_download_cancel() {
 	local pid; pid=$(cat "$RUN_DIR/download.pid" 2>/dev/null)
 	if [ -n "$pid" ] && [ -d "/proc/$pid" ]; then kill "$pid" 2>/dev/null || true; fi
 	rm -f "$RUN_DIR/download.pid"
+	ctl_log info "取消本次下载任务"
 	echo '{"ok":true,"msg":"已取消"}'
 }
 
@@ -555,6 +632,8 @@ do_releases_refresh() {
 do_clear_logs() {
 	local ddir; ddir=$(data_dir)
 	: > "$RUN_DIR/console.log" 2>/dev/null || true
+	: > "$RUN_DIR/control.jsonl" 2>/dev/null || true
+	: > "$RUN_DIR/events.log" 2>/dev/null || true
 	: > "$ddir/events.jsonl" 2>/dev/null || true
 	: > "$ddir/events.jsonl.1" 2>/dev/null || true
 	echo '{"ok":true,"msg":"运行日志已清空"}'
