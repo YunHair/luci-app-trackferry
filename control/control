@@ -1,5 +1,5 @@
 Package: luci-app-trackferry
-Version: 1.4.3
+Version: 1.4.4
 Depends: libc, luci-base, rpcd, rpcd-mod-file, curl, ca-certificates, tar, gzip
 SourceName: luci-app-trackferry
 License: MIT

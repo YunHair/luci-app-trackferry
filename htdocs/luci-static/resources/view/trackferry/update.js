@@ -91,17 +91,10 @@ return view.extend({
 				E('div', { 'class': 'tf-progress' },
 					E('div', { 'id': 'tf-dl-bar', 'class': 'tf-progress-bar' }, [])
 				),
-				E('div', { 'id': 'tf-dl-detail', 'class': 'tf-note' }, ['-'])
-			]),
-
-			tf.panel(_('Update Log'), [
-				E('div', { 'class': 'tf-log-tools', 'style': 'margin-bottom:10px' }, [
-					tf.btn(_('Refresh Log'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.refreshUpdateLog(); })),
-					E('span', { 'class': 'tf-note', 'style': 'margin:0' }, [
-						_('Manual and automatic update events, including downloaded version, verification, cleanup and restart.')
-					])
-				]),
-				E('pre', { 'class': 'tf-log', 'id': 'tf-upd-log' }, [_('Loading…')])
+				E('div', { 'id': 'tf-dl-detail', 'class': 'tf-note' }, ['-']),
+				E('p', { 'class': 'tf-note', 'style': 'margin:10px 0 0' }, [
+					_('Download and update logs are shown on the Runtime Logs page.')
+				])
 			])
 		]);
 
@@ -113,16 +106,11 @@ return view.extend({
 		});
 		this.refresh();
 		this.refreshProgress();
-		this.refreshUpdateLog();
 		this.loadReleases(false);
 		poll.add(function() {
 			if (!tf.alive(self.node) || tf.authExpired()) return;
 			return self.refreshProgress();
 		}, 2);
-		poll.add(function() {
-			if (!tf.alive(self.node) || tf.authExpired()) return;
-			return self.refreshUpdateLog();
-		}, 10);
 
 		return m.render().then(function(mapNode) {
 			var holder = body.querySelector('#tf-update-form');
@@ -327,17 +315,6 @@ return view.extend({
 				self.setDlMsg(d.msg);
 			if (d.status === 'done')
 				self.refresh();
-		}).catch(function() {});
-	},
-
-	refreshUpdateLog: function() {
-		var self = this;
-		return tf.callCtl(['update-logs', '200']).then(function(res) {
-			var n = self.node;
-			if (!n) return;
-			var el = n.querySelector('#tf-upd-log');
-			if (el)
-				el.textContent = res.log || _('No update log yet. Manual or automatic updates will appear here.');
 		}).catch(function() {});
 	}
 });

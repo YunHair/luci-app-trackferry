@@ -11,11 +11,20 @@ return view.extend({
 		tf.injectStyle();
 
 		var linesSelect = E('select', { 'class': 'cbi-input-select', 'id': 'tf-log-lines' }, [
-			E('option', { 'value': '100' }, ['100']),
-			E('option', { 'value': '300', 'selected': 'selected' }, ['300']),
-			E('option', { 'value': '500' }, ['500']),
-			E('option', { 'value': '1000' }, ['1000'])
+			E('option', { 'value': '200' }, ['200']),
+			E('option', { 'value': '500', 'selected': 'selected' }, ['500']),
+			E('option', { 'value': '1000' }, ['1000']),
+			E('option', { 'value': '2000' }, ['2000'])
 		]);
+
+		var srcSelect = E('select', { 'class': 'cbi-input-select', 'id': 'tf-log-src' }, [
+			E('option', { 'value': '' }, [_('All sources')]),
+			E('option', { 'value': 'runtime' }, [_('Runtime')]),
+			E('option', { 'value': 'service' }, [_('Service events')]),
+			E('option', { 'value': 'control' }, [_('LuCI actions')]),
+			E('option', { 'value': 'update' }, [_('Update & download')])
+		]);
+		srcSelect.addEventListener('change', function() { self.renderLog(); });
 
 		var levelSelect = E('select', { 'class': 'cbi-input-select', 'id': 'tf-log-level' }, [
 			E('option', { 'value': '' }, [_('All levels')]),
@@ -43,7 +52,7 @@ return view.extend({
 		var body = E('div', { 'class': 'tf-wrap' }, [
 			tf.hero(
 				_('TrackFerry · Runtime Logs'),
-				_('All runtime logs written by the TrackFerry service.'),
+				_('All TrackFerry logs: service runtime, daemon events, LuCI control actions and download/update records.'),
 				'LOG'
 			),
 
@@ -61,6 +70,8 @@ return view.extend({
 
 			tf.panel(_('Logs'), [
 				E('div', { 'class': 'tf-log-tools', 'style': 'margin-bottom:10px' }, [
+					E('span', { 'style': 'font-size:13px' }, [_('Source')]),
+					srcSelect,
 					E('span', { 'style': 'font-size:13px' }, [_('Level')]),
 					levelSelect,
 					searchInput,
@@ -72,13 +83,14 @@ return view.extend({
 				]),
 				E('pre', { 'class': 'tf-log', 'id': 'tf-logs' }, [_('Loading…')]),
 				E('p', { 'class': 'tf-note' }, [
-					_('Runtime logs of the TrackFerry service, service lifecycle events and LuCI control actions; filter by level or keyword. Download and update logs are on the Download & Update page.')
+					_('Unified TrackFerry logs: service runtime output, daemon events, LuCI control actions and download/update records; filter by source, level or keyword.')
 				])
 			])
 		]);
 
 		this.node = body;
 		this.linesSelect = linesSelect;
+		this.srcSelect = srcSelect;
 		this.levelSelect = levelSelect;
 		this.searchInput = searchInput;
 		this.autoToggle = autoToggle;
@@ -97,7 +109,7 @@ return view.extend({
 		var self = this;
 		if (self._refreshing) return Promise.resolve();
 		self._refreshing = true;
-		var lines = (self.linesSelect && self.linesSelect.value) || '300';
+		var lines = (self.linesSelect && self.linesSelect.value) || '500';
 		return Promise.all([
 			tf.callCtl(['logs', lines]),
 			tf.callCtl(['status']).catch(function() { return null; })
@@ -165,17 +177,28 @@ return view.extend({
 		return E('div', { 'class': cls }, [ parts.join('  ') ]);
 	},
 
+	// 日志来源分类：控制=LuCI 操作，服务=守护进程事件，更新=下载/更新记录，其余均为程序运行日志
+	srcOf: function(e) {
+		var t = (e && e.topic) || '';
+		if (t === '更新') return 'update';
+		if (t === '控制') return 'control';
+		if (t === '服务') return 'service';
+		return 'runtime';
+	},
+
 	renderLog: function() {
 		var self = this, n = self.node;
 		if (!n) return;
 		var pre = n.querySelector('#tf-logs');
 		if (!pre) return;
 		var entries = self.entries || [];
+		var src = (self.srcSelect && self.srcSelect.value) || '';
 		var level = (self.levelSelect && self.levelSelect.value) || '';
 		var q = ((self.searchInput && self.searchInput.value) || '').trim().toLowerCase();
 		var out = [];
 		for (var i = 0; i < entries.length; i++) {
 			var e = entries[i];
+			if (src && self.srcOf(e) !== src) continue;
 			if (level && e.level !== level) continue;
 			if (q) {
 				var hay = ((e.message || '') + ' ' + (e.topic || '') + ' ' + JSON.stringify(e.attrs || {})).toLowerCase();

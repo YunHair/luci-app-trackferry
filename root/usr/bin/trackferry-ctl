@@ -459,12 +459,32 @@ events_to_jsonl() {
 	}' "$1" 2>/dev/null
 }
 
+# 下载/更新日志（update.log，YYYY-MM-DD HH:MM:SS 消息）转为同格式 JSONL（topic=更新）
+update_to_jsonl() {
+	awk '
+	function esc(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		gsub(/\r/, "", s)
+		return s
+	}
+	/^[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9] / {
+		ts = $1 "T" $2
+		msg = $0
+		sub(/^[^ ]+ [^ ]+ /, "", msg)
+		lv = "info"
+		if (msg ~ /失败|超时|无法获取|不匹配|不可执行|损坏|无法/) lv = "error"
+		else if (msg ~ /回退|取消|跳过|已是最新/) lv = "warn"
+		printf "{\"time\":\"%s\",\"level\":\"%s\",\"topic\":\"更新\",\"message\":\"更新　%s\"}\n", ts, lv, esc(msg)
+	}' "$1" 2>/dev/null
+}
+
 # 程序运行日志：合并 官方二进制结构化日志(events.jsonl) + LuCI 操作日志(control.jsonl)
-# + 守护进程事件(events.log)，统一输出 JSONL（time/level/topic/message），按时间排序取最近 N 条；
-# 三者都不存在时回退 console.log 纯文本。
+# + 守护进程事件(events.log) + 下载/更新日志(update.log)，统一输出 JSONL（time/level/topic/message），
+# 按时间排序取最近 N 条；四者都不存在时回退 console.log 纯文本。
 do_logs() {
-	local lines="${1:-300}" ddir src="" tmp="$RUN_DIR/.logs.$$" content
-	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=300
+	local lines="${1:-500}" ddir src="" tmp="$RUN_DIR/.logs.$$" content
+	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=500
 	ddir=$(data_dir)
 	: > "$tmp" 2>/dev/null || { printf '{"format":"text","log":""}\n'; return 0; }
 	if [ -r "$ddir/events.jsonl" ] || [ -r "$ddir/events.jsonl.1" ]; then
@@ -481,6 +501,10 @@ do_logs() {
 	if [ -s "$RUN_DIR/events.log" ]; then
 		src="jsonl"
 		events_to_jsonl "$RUN_DIR/events.log" >> "$tmp"
+	fi
+	if [ -s "$RUN_DIR/update.log" ]; then
+		src="jsonl"
+		update_to_jsonl "$RUN_DIR/update.log" >> "$tmp"
 	fi
 	if [ -z "$src" ]; then
 		content=$(tail -n "$lines" "$RUN_DIR/console.log" 2>/dev/null)
@@ -714,6 +738,7 @@ do_clear_logs() {
 	: > "$RUN_DIR/console.log" 2>/dev/null || true
 	: > "$RUN_DIR/control.jsonl" 2>/dev/null || true
 	: > "$RUN_DIR/events.log" 2>/dev/null || true
+	: > "$RUN_DIR/update.log" 2>/dev/null || true
 	: > "$ddir/events.jsonl" 2>/dev/null || true
 	: > "$ddir/events.jsonl.1" 2>/dev/null || true
 	echo '{"ok":true,"msg":"运行日志已清空"}'

@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-trackferry 1.4.3\n"
+"Project-Id-Version: luci-app-trackferry 1.4.4\n"
 "Report-Msgid-Bugs-To: \n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -23,11 +23,14 @@ msgstr "音箱取歌地址，如 http://192.168.1.1:18561；留空则自动填�
 msgid "Adds Web/TV TCP and 5353/1900 UDP rules to /etc/config/firewall."
 msgstr "在 /etc/config/firewall 中添加 Web/TV TCP 与 5353/1900 UDP 规则。"
 
+msgid "All TrackFerry logs: service runtime, daemon events, LuCI control actions and download/update records."
+msgstr "TrackFerry 全部日志：服务运行输出、守护进程事件、LuCI 界面操作与下载/更新记录。"
+
 msgid "All levels"
 msgstr "全部级别"
 
-msgid "All runtime logs written by the TrackFerry service."
-msgstr "TrackFerry 服务写出的全部运行日志。"
+msgid "All sources"
+msgstr "全部来源"
 
 msgid "Architecture"
 msgstr "运行架构"
@@ -152,6 +155,9 @@ msgstr "下载并安装所选版本"
 msgid "Download & Update"
 msgstr "下载与更新"
 
+msgid "Download and update logs are shown on the Runtime Logs page."
+msgstr "下载与更新日志已整合到「运行日志」页面。"
+
 msgid "Download started"
 msgstr "下载任务已启动"
 
@@ -245,14 +251,14 @@ msgstr "登录状态已过期，请刷新页面重新登录。"
 msgid "Logs"
 msgstr "运行日志"
 
+msgid "LuCI actions"
+msgstr "界面操作"
+
 msgid "LuCI frontend + official Linux binary mode; live process states and resources."
 msgstr "LuCI 界面 + 官方 Linux 二进制运行模式，实时显示进程状态与资源占用。"
 
 msgid "MV directory (optional)"
 msgstr "MV 文件夹（可选）"
-
-msgid "Manual and automatic update events, including downloaded version, verification, cleanup and restart."
-msgstr "手动与自动更新事件，包含下载版本、校验、清理临时文件与重启服务。"
 
 msgid "Maps to music_dir in config.yaml."
 msgstr "对应 config.yaml 中的 music_dir。"
@@ -280,9 +286,6 @@ msgstr "没有匹配的日志"
 
 msgid "No output; make sure the service is running."
 msgstr "暂无输出，请确认服务已运行"
-
-msgid "No update log yet. Manual or automatic updates will appear here."
-msgstr "暂无更新日志，手动或自动更新后会显示在此处。"
 
 msgid "Not installed"
 msgstr "未安装"
@@ -329,9 +332,6 @@ msgstr "进程 / 线程"
 msgid "Refresh"
 msgstr "刷新"
 
-msgid "Refresh Log"
-msgstr "刷新日志"
-
 msgid "Refresh Now"
 msgstr "立即刷新"
 
@@ -353,11 +353,11 @@ msgstr "重启延迟 / 最大次数"
 msgid "Running"
 msgstr "运行中"
 
+msgid "Runtime"
+msgstr "运行日志"
+
 msgid "Runtime Information"
 msgstr "运行信息"
-
-msgid "Runtime logs of the TrackFerry service, service lifecycle events and LuCI control actions; filter by level or keyword. Download and update logs are on the Download & Update page."
-msgstr "TrackFerry 服务运行日志、服务启停事件与 LuCI 界面操作记录，可按级别或关键字筛选；下载/更新日志见「下载与更新」页面。"
 
 msgid "Search keyword"
 msgstr "搜索关键字"
@@ -365,11 +365,17 @@ msgstr "搜索关键字"
 msgid "Select a release"
 msgstr "选择发布版本"
 
+msgid "Service events"
+msgstr "服务事件"
+
 msgid "Settings"
 msgstr "服务设置"
 
 msgid "Show Setup Code"
 msgstr "查看初始化码"
+
+msgid "Source"
+msgstr "来源"
 
 msgid "Source zone"
 msgstr "放行来源区域"
@@ -431,8 +437,11 @@ msgstr "TrackFerry · 服务设置"
 msgid "TrackFerry · Status"
 msgstr "TrackFerry · 运行状态"
 
-msgid "Update Log"
-msgstr "更新日志"
+msgid "Unified TrackFerry logs: service runtime output, daemon events, LuCI control actions and download/update records; filter by source, level or keyword."
+msgstr "统一显示 TrackFerry 全部日志：服务运行输出、守护进程事件、LuCI 界面操作与下载/更新记录，可按来源、级别或关键字筛选。"
+
+msgid "Update & download"
+msgstr "更新与下载"
 
 msgid "Update Settings"
 msgstr "更新设置"
