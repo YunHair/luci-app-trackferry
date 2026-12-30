@@ -8,8 +8,10 @@ RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
 CTL="${TRACKFERRY_CTL:-/usr/bin/trackferry-ctl}"
 DOWNLOADER="${TRACKFERRY_DOWNLOADER:-/usr/bin/trackferry-download}"
 INIT="${TRACKFERRY_INIT:-/etc/init.d/trackferry}"
+PROC="${TRACKFERRY_PROC:-/proc}"
 STOPPING=0
 CHILD=""
+ADOPT_PID=""
 
 mkdir -p "$RUN_DIR" 2>/dev/null || true
 
@@ -42,18 +44,54 @@ log_msg() {
 cleanup() {
 	STOPPING=1
 	echo stopped > "$RUN_DIR/state"
+	local p="$CHILD"
+	[ -z "$p" ] && p="$ADOPT_PID"
 	rm -f "$RUN_DIR/pid" "$RUN_DIR/pid_binary"
-	if [ -n "$CHILD" ] && [ -d "/proc/$CHILD" ]; then
+	if [ -n "$p" ] && [ -d "$PROC/$p" ]; then
 		local to=20 i=0
-		kill -TERM "$CHILD" 2>/dev/null || true
-		while [ "$i" -lt "$to" ] && [ -d "/proc/$CHILD" ]; do
+		kill -TERM "$p" 2>/dev/null || true
+		while [ "$i" -lt "$to" ] && [ -d "$PROC/$p" ]; do
 			sleep 1; i=$((i + 1))
 		done
-		[ -d "/proc/$CHILD" ] && kill -KILL "$CHILD" 2>/dev/null || true
+		[ -d "$PROC/$p" ] && kill -KILL "$p" 2>/dev/null || true
 	fi
 	exit 0
 }
 trap cleanup TERM INT HUP
+
+alive_pid() {
+	local p="$1"
+	[ -n "$p" ] && [ -d "$PROC/$p" ] || return 1
+	! grep -q '^State:[[:space:]]*Z' "$PROC/$p/status" 2>/dev/null
+}
+
+# 查找已在本机运行的 TrackFerry 二进制进程：
+# 优先信 pid_binary，并核对 /proc/<pid>/exe 防止 PID 复用误判；其次扫描 /proc。
+find_running_binary() {
+	local bin="$1" p pid exe
+	pid=$(cat "$RUN_DIR/pid_binary" 2>/dev/null || true)
+	if [ -n "$pid" ] && alive_pid "$pid"; then
+		if command -v readlink >/dev/null 2>&1; then
+			exe=$(readlink "$PROC/$pid/exe" 2>/dev/null || true)
+			case "$exe" in
+				"$bin"|"$bin (deleted)") echo "$pid"; return 0 ;;
+			esac
+		else
+			echo "$pid"; return 0
+		fi
+	fi
+	command -v readlink >/dev/null 2>&1 || return 1
+	for p in "$PROC"/[0-9]*; do
+		pid=${p##*/}
+		[ "$pid" = "$$" ] && continue
+		alive_pid "$pid" || continue
+		exe=$(readlink "$p/exe" 2>/dev/null || true)
+		case "$exe" in
+			"$bin"|"$bin (deleted)") echo "$pid"; return 0 ;;
+		esac
+	done
+	return 1
+}
 
 prune_crashes() {
 	local win="$1" now ts
@@ -82,6 +120,59 @@ crash_count() {
 dec10() {
 	local v; v=$(printf '%s' "$1" | sed 's/^0*//')
 	printf '%s' "${v:-0}"
+}
+
+# 崩溃保护/无法启动时：写入保护状态并原地待命，而不是退出进程。
+# 守护进程由 procd 托管（respawn 每 5 秒无限重试），直接退出会让 procd 反复拉起新实例，
+# 每次重新判定超限并写同一条错误日志，几十分钟就把运行日志刷满。
+# 待命期间用户点击「启动/重启/保存并应用」或「清零崩溃统计」（删除 crashed 文件）即可恢复。
+park() {
+	echo crashed > "$RUN_DIR/state"
+	touch "$RUN_DIR/crashed"
+	while [ "$STOPPING" -eq 0 ]; do
+		if [ ! -f "$RUN_DIR/crashed" ]; then
+			rm -f "$RUN_DIR/halt_reason"
+			echo 0 > "$RUN_DIR/consecutive"
+			: > "$RUN_DIR/crash_times"
+			log_msg "崩溃保护已清除，重新尝试启动 TrackFerry"
+			return 0
+		fi
+		sleep 2
+	done
+	return 1
+}
+
+# 发现已有二进制实例在运行（如守护进程曾异常退出留下的进程）：接管监控而不是重复启动，
+# 并清理已过时的崩溃保护状态，避免把“正在正常运行”误报成“达到最大连续重启次数”。
+adopt_running() {
+	local bin="$1" ap run_sec c
+	ap=$(find_running_binary "$bin") || return 1
+	ADOPT_PID="$ap"
+	[ "$(cat "$RUN_DIR/pid_binary" 2>/dev/null || true)" = "$ap" ] || echo "$ap" > "$RUN_DIR/pid_binary"
+	[ -f "$RUN_DIR/start_ts" ] || echo "$(date +%s)" > "$RUN_DIR/start_ts"
+	c=$(cat "$RUN_DIR/consecutive" 2>/dev/null || echo 0)
+	if [ -f "$RUN_DIR/crashed" ] || [ -f "$RUN_DIR/halt_reason" ] || \
+	   [ "$c" != "0" ] || [ -s "$RUN_DIR/crash_times" ]; then
+		rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason"
+		echo 0 > "$RUN_DIR/consecutive"
+		: > "$RUN_DIR/crash_times"
+		log_msg "检测到运行中的 TrackFerry 实例 PID=$ap，已重置陈旧的崩溃保护计数"
+	fi
+	echo running > "$RUN_DIR/state"
+	log_msg "守护进程接管已存在的 TrackFerry 实例 PID=$ap"
+	while [ "$STOPPING" -eq 0 ] && alive_pid "$ap"; do sleep 5; done
+	ADOPT_PID=""
+	[ "$STOPPING" -ne 0 ] && return 1
+	rm -f "$RUN_DIR/pid_binary"
+	run_sec=$(( $(date +%s) - $(cat "$RUN_DIR/start_ts" 2>/dev/null || date +%s) ))
+	log_msg "原 TrackFerry 实例 PID=$ap 已退出，运行时长=${run_sec}秒"
+	if [ "$run_sec" -lt "$WINDOW" ] 2>/dev/null; then
+		echo "$(date +%s)" >> "$RUN_DIR/crash_times"
+		c=$(cat "$RUN_DIR/consecutive" 2>/dev/null || echo 0)
+		case "$c" in ''|*[!0-9]*) c=0 ;; esac
+		echo "$((c + 1))" > "$RUN_DIR/consecutive"
+	fi
+	return 0
 }
 
 maybe_auto_update() {
@@ -119,7 +210,7 @@ maybe_auto_update() {
 }
 
 echo $$ > "$RUN_DIR/pid"
-rm -f "$RUN_DIR/crashed" "$RUN_DIR/stopping"
+rm -f "$RUN_DIR/crashed" "$RUN_DIR/stopping" "$RUN_DIR/halt_reason"
 echo starting > "$RUN_DIR/state"
 
 while [ "$STOPPING" -eq 0 ]; do
@@ -132,34 +223,61 @@ while [ "$STOPPING" -eq 0 ]; do
 	DELAY=$(uci_get guard restart_delay '3')
 	MAX_RETRY=$(uci_get guard max_retries '10')
 	AUTO_RESTART=$(uci_get guard auto_restart '1')
+	case "$THRESHOLD" in ''|*[!0-9]*) THRESHOLD=5 ;; esac
+	case "$WINDOW" in ''|*[!0-9]*|0) WINDOW=300 ;; esac
+	case "$DELAY" in ''|*[!0-9]*) DELAY=3 ;; esac
+	case "$MAX_RETRY" in ''|*[!0-9]*) MAX_RETRY=10 ;; esac
+
+	# 已有二进制实例存活（例如守护进程上次被系统强杀后遗留）：接管监控，不重复启动
+	if adopt_running "$BIN"; then
+		[ "$STOPPING" -ne 0 ] && break
+		continue
+	fi
+	[ "$STOPPING" -ne 0 ] && break
+
 	CONSEC=$(cat "$RUN_DIR/consecutive" 2>/dev/null || echo 0)
-	[ -n "$CONSEC" ] || CONSEC=0
+	case "$CONSEC" in ''|*[!0-9]*) CONSEC=0 ;; esac
+
+	# 冷却期已过：上次异常退出发生在统计窗口之外（或记录已被清理），旧的连续重启计数
+	# 不再代表“连续”，清零。否则服务长期运行后残留的旧计数会让守护进程被重新拉起时
+	# 直接误判为“达到最大连续重启次数”。
+	if [ "$CONSEC" -gt 0 ]; then
+		last_crash=$(tail -n 1 "$RUN_DIR/crash_times" 2>/dev/null || true)
+		case "$last_crash" in ''|*[!0-9]*) last_crash=0 ;; esac
+		now=$(date +%s)
+		if [ "$last_crash" -eq 0 ] || [ "$((now - last_crash))" -gt "$WINDOW" ]; then
+			echo 0 > "$RUN_DIR/consecutive"
+			: > "$RUN_DIR/crash_times"
+			CONSEC=0
+			log_msg "距上次异常退出已超过 ${WINDOW} 秒，重置连续重启与崩溃计数"
+		fi
+	fi
 
 	prune_crashes "$WINDOW"
 	maybe_auto_update
 	CRASHES=$(crash_count "$WINDOW")
 
 	# 崩溃保护：统计窗口内崩溃次数超限，或超过最大重启次数，或关闭自动重启
-	if [ "$CRASHES" -ge "$THRESHOLD" ] 2>/dev/null; then
+	if [ "$CRASHES" -ge "$THRESHOLD" ]; then
 		log_msg "崩溃保护触发：${WINDOW}秒内异常退出 ${CRASHES} 次（阈值 ${THRESHOLD}），停止自动重启"
-		echo crashed > "$RUN_DIR/state"
-		touch "$RUN_DIR/crashed"
-		break
+		echo window > "$RUN_DIR/halt_reason"
+		park || break
+		continue
 	fi
-	if [ "$MAX_RETRY" -gt 0 ] 2>/dev/null && [ "$CONSEC" -ge "$MAX_RETRY" ] 2>/dev/null; then
-		log_msg "达到最大连续重启次数 ${MAX_RETRY}，停止自动重启"
-		echo crashed > "$RUN_DIR/state"
-		touch "$RUN_DIR/crashed"
-		break
+	if [ "$MAX_RETRY" -gt 0 ] && [ "$CONSEC" -ge "$MAX_RETRY" ]; then
+		log_msg "达到最大连续重启次数 ${MAX_RETRY}，停止自动重启；请查看上方退出原因，或点击「清零崩溃统计」/「启动」恢复"
+		echo retries > "$RUN_DIR/halt_reason"
+		park || break
+		continue
 	fi
-	if [ "$AUTO_RESTART" != "1" ] && [ "$CONSEC" -gt 0 ] 2>/dev/null; then
+	if [ "$AUTO_RESTART" != "1" ] && [ "$CONSEC" -gt 0 ]; then
 		log_msg "自动重启已关闭，服务停止"
-		echo crashed > "$RUN_DIR/state"
-		touch "$RUN_DIR/crashed"
-		break
+		echo auto_off > "$RUN_DIR/halt_reason"
+		park || break
+		continue
 	fi
 
-	if [ "$CONSEC" -gt 0 ] 2>/dev/null; then
+	if [ "$CONSEC" -gt 0 ]; then
 		log_msg "等待 ${DELAY} 秒后重启（第 ${CONSEC} 次，窗口内 ${CRASHES}/${THRESHOLD}）"
 		i=0
 		while [ "$i" -lt "$DELAY" ] && [ "$STOPPING" -eq 0 ]; do sleep 1; i=$((i + 1)); done
@@ -167,13 +285,18 @@ while [ "$STOPPING" -eq 0 ]; do
 	fi
 
 	if [ ! -x "$BIN" ]; then
-		log_msg "二进制不存在或不可执行：$BIN，请先在『版本与更新』下载"
-		echo crashed > "$RUN_DIR/state"
-		touch "$RUN_DIR/crashed"
-		break
+		log_msg "二进制不存在或不可执行：$BIN，请先在「下载与更新」下载"
+		echo no_binary > "$RUN_DIR/halt_reason"
+		park || break
+		continue
 	fi
 
-	"$CTL" prepare >/dev/null 2>&1 || { log_msg "配置生成失败"; sleep 5; continue; }
+	if ! "$CTL" prepare >/dev/null 2>&1; then
+		log_msg "配置生成失败，停止自动重启；请检查配置目录权限后点击「启动」重试"
+		echo config > "$RUN_DIR/halt_reason"
+		park || break
+		continue
+	fi
 	mkdir -p "$DDIR" 2>/dev/null || true
 	LOG_FILE="$RUN_DIR/console.log"
 	if [ -f "$LOG_FILE" ] && [ "$(wc -l < "$LOG_FILE")" -gt 1200 ]; then
@@ -200,7 +323,7 @@ while [ "$STOPPING" -eq 0 ]; do
 	echo "$RC" > "$RUN_DIR/last_exit"
 	log_msg "TrackFerry 退出，退出码=$RC，运行时长=${RUN_SEC}秒"
 
-	if [ "$RUN_SEC" -ge "$WINDOW" ] 2>/dev/null; then
+	if [ "$RUN_SEC" -ge "$WINDOW" ]; then
 		# 稳定运行超过统计窗口：清零连续重启与崩溃统计
 		echo 0 > "$RUN_DIR/consecutive"
 		: > "$RUN_DIR/crash_times"
@@ -211,5 +334,5 @@ while [ "$STOPPING" -eq 0 ]; do
 	echo "$(date +%s)" >> "$RUN_DIR/crash_times"
 done
 
-rm -f "$RUN_DIR/pid" "$RUN_DIR/pid_binary"
+rm -f "$RUN_DIR/pid"
 exit 0

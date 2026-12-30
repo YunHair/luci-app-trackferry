@@ -26,6 +26,14 @@ fi
 rm -f /tmp/luci-indexcache.*
 rm -rf /tmp/luci-modulecache/
 /etc/init.d/rpcd reload 2>/dev/null
+# 服务处于运行/崩溃保护/启动中时重启一次，使新守护进程逻辑立即生效并接管仍在运行的二进制
+if [ -x /etc/init.d/trackferry ]; then
+	st="$(cat /var/run/trackferry/state 2>/dev/null)"
+	case "$st" in
+		running|crashed|starting)
+			/etc/init.d/trackferry restart >/dev/null 2>&1 || true ;;
+	esac
+fi
 exit 0
 '
 

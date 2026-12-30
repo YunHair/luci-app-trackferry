@@ -272,7 +272,7 @@ installed_version() {
 do_status() {
 	local bin bpid spid state uptime_s uptime_txt m
 	local cpu="0" mem="0 KB" mempct="0" threads="0" rss="0" vms="0"
-	local crash_th win delay max_retry auto_restart crashes consec
+	local crash_th win delay max_retry auto_restart crashes consec halt
 	local enabled="false" running="false" listen tv pub arch ver
 
 	bin=$(binary_path)
@@ -294,7 +294,8 @@ do_status() {
 	bpid=$(cat "$RUN_DIR/pid_binary" 2>/dev/null)
 	spid=$(cat "$RUN_DIR/pid" 2>/dev/null)
 
-	if [ -n "$bpid" ] && [ -d "/proc/$bpid" ]; then
+	if [ -n "$bpid" ] && [ -d "/proc/$bpid" ] && \
+	   ! grep -q '^State:[[:space:]]*Z' "/proc/$bpid/status" 2>/dev/null; then
 		running=true; state=running
 		m=$(proc_metrics "$bpid")
 		eval "$m"
@@ -311,6 +312,17 @@ do_status() {
 
 	crashes=$(crash_count "$win")
 	consec=$(cat "$RUN_DIR/consecutive" 2>/dev/null || echo 0)
+	case "$consec" in ''|*[!0-9]*) consec=0 ;; esac
+	halt=$(cat "$RUN_DIR/halt_reason" 2>/dev/null || true)
+	# 二进制实际运行中且已稳定运行超过统计窗口：清理陈旧的崩溃保护残留，避免界面误报
+	if [ "$running" = "true" ] && [ "$uptime_s" -ge "$win" ] 2>/dev/null; then
+		if [ "$consec" != "0" ] || [ -s "$RUN_DIR/crash_times" ] || [ -f "$RUN_DIR/crashed" ] || [ -n "$halt" ]; then
+			rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason"
+			echo 0 > "$RUN_DIR/consecutive"
+			: > "$RUN_DIR/crash_times"
+			consec=0; crashes=0; halt=""
+		fi
+	fi
 	arch=$(uci_get update arch 'auto')
 	[ "$arch" = "auto" ] && arch=$(uname -m)
 	ver=$(installed_version)
@@ -349,6 +361,7 @@ do_status() {
 	printf '  "restart_delay": %s,\n' "$delay"
 	printf '  "max_retries": %s,\n' "$max_retry"
 	printf '  "consecutive_restarts": %s,\n' "$consec"
+	printf '  "halt_reason": "%s",\n' "$(json_escape "$halt")"
 	printf '  "auto_restart": %s,\n' "$(bool_yaml "$auto_restart")"
 	printf '  "release_version": "%s",\n' "$(json_escape "$(uci_get update release_version 'latest')")"
 	printf '  "auto_update": %s\n' "$(bool_yaml "$(uci_get update auto_update '0')")"
@@ -504,12 +517,31 @@ do_update_logs() {
 }
 
 do_control() {
-	local act="$1" msg label
+	local act="$1" msg label sp
 	[ -x "$INIT" ] || { printf '{"ok":false,"msg":"缺少 init 脚本"}'; return 1; }
 	case "$act" in
-		start)   label="启动服务"; do_prepare >/dev/null; "$INIT" start; msg="已启动" ;;
+		start)
+			label="启动服务"; do_prepare >/dev/null
+			# 崩溃保护待命中：手动启动视作人工干预，清除保护状态后重启守护进程
+			if [ -f "$RUN_DIR/crashed" ] || [ -f "$RUN_DIR/halt_reason" ]; then
+				rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times"
+				echo 0 > "$RUN_DIR/consecutive"
+				"$INIT" restart
+				msg="已清除崩溃保护并启动"
+			else
+				"$INIT" start
+				msg="已启动"
+			fi
+			;;
 		stop)    label="停止服务"; "$INIT" stop; msg="已停止" ;;
-		restart) label="重启服务"; do_prepare >/dev/null; "$INIT" restart; msg="已重启" ;;
+		restart)
+			label="重启服务"; do_prepare >/dev/null
+			# 人工重启视作重置崩溃保护，避免旧计数让新实例一启动就被判超限
+			rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times"
+			echo 0 > "$RUN_DIR/consecutive"
+			"$INIT" restart
+			msg="已重启"
+			;;
 		enable)
 			label="开启开机自启"
 			"$INIT" enable
@@ -531,6 +563,9 @@ do_control() {
 				"$INIT" disable >/dev/null 2>&1 || true
 			fi
 			if [ "$(uci_get firewall auto_open '1')" = "1" ]; then do_ports_action open >/dev/null; fi
+			# 应用新配置时重置崩溃保护状态，让修改后的配置能重新生效
+			rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times"
+			echo 0 > "$RUN_DIR/consecutive"
 			if [ "$(uci_get main enabled '1')" = "1" ]; then
 				"$INIT" restart >/dev/null 2>&1 || true
 			else
@@ -540,9 +575,16 @@ do_control() {
 			;;
 		reset-crash)
 			label="清零崩溃统计"
-			rm -f "$RUN_DIR/crash_times" "$RUN_DIR/consecutive" "$RUN_DIR/crashed"
-			echo stopped > "$RUN_DIR/state"
-			msg="崩溃统计已清零"
+			rm -f "$RUN_DIR/crash_times" "$RUN_DIR/consecutive" "$RUN_DIR/crashed" "$RUN_DIR/halt_reason"
+			# 守护进程待命中（PID 存活）时，删除 crashed 标记后会自动重新启动服务
+			sp=$(cat "$RUN_DIR/pid" 2>/dev/null)
+			if [ -n "$sp" ] && [ -d "/proc/$sp" ]; then
+				echo starting > "$RUN_DIR/state"
+				msg="崩溃统计已清零，服务将自动重新启动"
+			else
+				echo stopped > "$RUN_DIR/state"
+				msg="崩溃统计已清零"
+			fi
 			;;
 		*) printf '{"ok":false,"msg":"未知动作"}'; return 1 ;;
 	esac

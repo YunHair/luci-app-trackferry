@@ -433,6 +433,9 @@ do_download() {
 	rmdir "$cdir/backup" 2>/dev/null || true
 	printf '%s' "$ver" > "$RUN_DIR/installed_version"
 	update_log "$([ "$auto" = "1" ] && echo "自动更新" || echo "手动更新")完成：已安装 $ver ($arch)，临时二进制与备份已清理，准备重启服务"
+	# 新二进制已安装：清除崩溃保护状态，确保能重新拉起服务
+	rm -f "$RUN_DIR/crashed" "$RUN_DIR/halt_reason" "$RUN_DIR/crash_times" 2>/dev/null || true
+	echo 0 > "$RUN_DIR/consecutive" 2>/dev/null || true
 	[ -x "$INIT" ] && "$INIT" restart >/dev/null 2>&1 || true
 	progress done 100 "$sz" "$asset_size" "已安装 ${ver} 并重启服务" "$ver" "$arch" "$cur_url"
 }

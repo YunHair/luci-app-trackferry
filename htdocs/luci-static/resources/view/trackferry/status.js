@@ -52,7 +52,7 @@ return view.extend({
 		this.node = body;
 		this.refresh();
 		poll.add(function() {
-			if (!tf.alive(self.node)) return;
+			if (!tf.alive(self.node) || tf.authExpired()) return;
 			return self.refresh();
 		}, 5);
 		return body;
@@ -101,6 +101,10 @@ return view.extend({
 			n.querySelector('#tf-cachedir').textContent = s.cache_dir || '-';
 
 		}).catch(function(e) {
+			if (tf.isAuthError(e)) {
+				tf.markAuthExpired();
+				return;
+			}
 			var el = self.node && self.node.querySelector('#tf-state');
 			if (el) el.textContent = _('Failed to fetch status:') + e.message;
 		});

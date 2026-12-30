@@ -67,7 +67,7 @@ return view.extend({
 					E('span', { 'style': 'font-size:13px' }, [_('Lines')]),
 					linesSelect,
 					autoToggle,
-					tf.btn(_('Refresh'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.refreshLogs(); })),
+					tf.btn(_('Refresh'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.refreshLogs(true); })),
 					tf.btn(_('Clear Logs'), 'cbi-button-negative', ui.createHandlerFn(this, function() { return self.clearLogs(); }))
 				]),
 				E('pre', { 'class': 'tf-log', 'id': 'tf-logs' }, [_('Loading…')]),
@@ -86,15 +86,17 @@ return view.extend({
 		linesSelect.addEventListener('change', function() { self.refreshLogs(); });
 		this.refreshLogs();
 		poll.add(function() {
-			if (!tf.alive(self.node)) return;
+			if (!tf.alive(self.node) || tf.authExpired()) return;
 			if (self.autoToggle && self.autoToggle.checked)
 				return self.refreshLogs();
 		}, 5);
 		return body;
 	},
 
-	refreshLogs: function() {
+	refreshLogs: function(manual) {
 		var self = this;
+		if (self._refreshing) return Promise.resolve();
+		self._refreshing = true;
 		var lines = (self.linesSelect && self.linesSelect.value) || '300';
 		return Promise.all([
 			tf.callCtl(['logs', lines]),
@@ -119,7 +121,19 @@ return view.extend({
 			}
 			self.entries = arr;
 			self.renderLog();
-		}).catch(function(e) { tf.notify(e.message, true); });
+		}).catch(function(e) {
+			// 会话过期：只提示一次并停止自动刷新，避免每 5 秒弹一次错误通知
+			if (tf.isAuthError(e)) {
+				if (self.autoToggle) self.autoToggle.checked = false;
+				if (manual && !tf.markAuthExpired()) tf.notify(e.message, true);
+				return;
+			}
+			var now = Date.now();
+			if (!manual && self._lastErrAt && now - self._lastErrAt < 30000 && e.message === self._lastErrMsg) return;
+			self._lastErrAt = now;
+			self._lastErrMsg = e.message;
+			tf.notify(e.message, true);
+		}).then(function() { self._refreshing = false; });
 	},
 
 	fmtTime: function(t) {
@@ -186,15 +200,18 @@ return view.extend({
 	applyCrash: function(s) {
 		var n = this.node;
 		if (!n || !s) return;
-		var e;
+		var e, reason = s.halt_reason || '';
+		// 仅把 “(已达上限)” 标在真正触发的保护条件上：
+		// reasons: window=窗口内崩溃超阈值, retries=达到最大连续重启次数
 		if ((e = n.querySelector('#tf-crashes')))
-			e.textContent = s.crashes + ' / ' + s.crash_threshold + (s.state === 'crashed' ? ' ' + _('(limit reached)') : '');
+			e.textContent = s.crashes + ' / ' + s.crash_threshold + (reason === 'window' ? ' ' + _('(limit reached)') : '');
 		if ((e = n.querySelector('#tf-window')))
 			e.textContent = s.crash_window + 's / ' + s.crash_threshold + ' ' + _('times');
 		if ((e = n.querySelector('#tf-restart')))
 			e.textContent = s.restart_delay + 's / ' + (s.max_retries || _('unlimited'));
 		if ((e = n.querySelector('#tf-consec')))
-			e.textContent = s.consecutive_restarts + ' / ' + (s.auto_restart ? _('On') : _('Off'));
+			e.textContent = s.consecutive_restarts + ' / ' + (s.auto_restart ? _('On') : _('Off')) +
+				(reason === 'retries' ? ' ' + _('(limit reached)') : '');
 	},
 
 	resetCrash: function() {

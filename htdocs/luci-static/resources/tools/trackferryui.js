@@ -134,17 +134,52 @@ return baseclass.extend({
 		document.head.appendChild(E('style', { 'id': 'tf-ui-style' }, [CSS]));
 	},
 
+	// 会话过期/无权限：轮询应停止并只提示一次，避免每次轮询都弹错误通知
+	isAuthError: function(e) {
+		if (!e) return false;
+		if (e.auth) return true;
+		if (e.status === 401 || e.status === 403) return true;
+		var m = String(e.message || e).toLowerCase();
+		return /access denied|permission denied|forbidden|unauthorized|not logged in|please log in|login required|session (?:expired|timeout|invalid)|invalid session|\b401\b|\b403\b/.test(m);
+	},
+
+	markAuthExpired: function() {
+		if (this._authExpired) return false;
+		this._authExpired = true;
+		this.notify(_('Login session expired. Please refresh the page and log in again.'), true);
+		return true;
+	},
+
+	authExpired: function() {
+		return !!this._authExpired;
+	},
+
+	flagError: function(e) {
+		var err = (e && e.message !== undefined) ? e : new Error(String(e));
+		if (this.isAuthError(err)) {
+			err.auth = true;
+			this.markAuthExpired();
+		}
+		return err;
+	},
+
 	callCtl: function(args) {
+		var self = this;
 		return fs.exec(CTL, args).then(function(res) {
 			var txt = String(res.stdout || '').trim();
 			var data = null;
 			try { data = JSON.parse(txt); }
 			catch (e) { /* handled below */ }
-			if (res.code !== 0)
-				throw new Error((data && data.msg) || String(res.stderr || '').trim() || (_('Command failed, exit code ') + res.code));
+			if (res.code !== 0) {
+				var err = new Error((data && data.msg) || String(res.stderr || '').trim() || (_('Command failed, exit code ') + res.code));
+				err.code = res.code;
+				throw err;
+			}
 			if (!data)
 				throw new Error(_('Invalid response: ') + txt.slice(0, 200));
 			return data;
+		}).catch(function(e) {
+			throw self.flagError(e);
 		});
 	},
 

@@ -113,11 +113,11 @@ return view.extend({
 		this.refreshUpdateLog();
 		this.loadReleases(false);
 		poll.add(function() {
-			if (!tf.alive(self.node)) return;
+			if (!tf.alive(self.node) || tf.authExpired()) return;
 			return self.refreshProgress();
 		}, 2);
 		poll.add(function() {
-			if (!tf.alive(self.node)) return;
+			if (!tf.alive(self.node) || tf.authExpired()) return;
 			return self.refreshUpdateLog();
 		}, 10);
 
@@ -161,7 +161,10 @@ return view.extend({
 			n.querySelector('#tf-cur-ver').textContent = s.version || _('Not installed');
 			n.querySelector('#tf-cur-arch').textContent = s.arch;
 			n.querySelector('#tf-cur-bin').textContent = s.binary;
-		}).catch(function(e) { self.setDlMsg(e.message); });
+		}).catch(function(e) {
+			if (tf.isAuthError(e)) return;
+			self.setDlMsg(e.message);
+		});
 	},
 
 	applyReleases: function(res) {
@@ -199,6 +202,7 @@ return view.extend({
 				}
 				return new Promise(function(resolve) { window.setTimeout(resolve, 1500); }).then(tick);
 			}).catch(function(e) {
+				if (tf.isAuthError(e)) return;
 				self.setRelHint(_('Failed to fetch releases: ') + e.message);
 			});
 		}
@@ -215,6 +219,7 @@ return view.extend({
 			}
 			return self.pollReleases(before || 0, 40);
 		}).catch(function(e) {
+			if (tf.isAuthError(e)) return;
 			self.setRelHint(_('Failed to fetch releases: ') + e.message);
 		});
 	},
@@ -240,6 +245,7 @@ return view.extend({
 			}
 			return self.refreshReleases(rev);
 		}).catch(function(e) {
+			if (tf.isAuthError(e)) return;
 			self.setRelHint(_('Failed to fetch releases: ') + e.message);
 		});
 	},
@@ -254,7 +260,10 @@ return view.extend({
 		return tf.callCtl(['download', ver, '0', self.archSelect.value]).then(function(res) {
 			self.setDlMsg(res.msg || _('Download started'));
 			return self.refreshProgress();
-		}).catch(function(e) { self.setDlMsg(e.message); });
+		}).catch(function(e) {
+			if (tf.isAuthError(e)) return;
+			self.setDlMsg(e.message);
+		});
 	},
 
 	cancelDownload: function() {
