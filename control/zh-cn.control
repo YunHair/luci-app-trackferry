@@ -1,5 +1,5 @@
 Package: luci-i18n-trackferry-zh-cn
-Version: 1.4.0
+Version: 1.4.1
 Depends: libc, luci-base, luci-app-trackferry
 SourceName: luci-app-trackferry
 License: MIT

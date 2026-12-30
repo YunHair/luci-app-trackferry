@@ -6,10 +6,26 @@
 var CTL = '/usr/bin/trackferry-ctl';
 
 var CSS = [
-	'.tf-wrap{max-width:1180px;margin:0 auto;padding:2px 0 28px}',
+	/* 浅色默认变量（挂在 .tf-wrap 上，弹窗内同样生效） */
+	'.tf-wrap{max-width:1180px;margin:0 auto;padding:2px 0 28px;',
+	' --tf-bg:#ffffff;--tf-head:#f8fafc;--tf-border:#e5e7eb;--tf-border-soft:#eef0f3;',
+	' --tf-muted:#6b7280;--tf-progress:#e5e7eb;',
+	' --tf-shadow:0 1px 4px rgba(0,0,0,.04);--tf-shadow-hover:0 6px 16px rgba(0,0,0,.08);',
+	' --tf-hero-a:rgba(30,136,229,.12);--tf-hero-b:rgba(38,198,162,.09);',
+	' --tf-ok:#2e9e5b;--tf-ok-bg:rgba(46,158,91,.15);--tf-err:#d9534f;--tf-err-bg:rgba(217,83,79,.15);',
+	' --tf-warn:#c47f17;--tf-warn-bg:rgba(240,173,78,.2);--tf-info:#1e88e5;--tf-info-bg:rgba(30,136,229,.15);',
+	' --tf-pre-bg:#101828;--tf-pre-fg:#dbe4f0;--tf-pre-border:#243044}',
+	/* 暗黑模式：syncDark() 按页面实际背景亮度给 <html> 加 tf-dark 类（兼容主题自动/手动暗色） */
+	'.tf-dark .tf-wrap{--tf-bg:#1b1f27;--tf-head:#232833;--tf-border:#363d4b;--tf-border-soft:#2b313d;',
+	' --tf-muted:#9aa4b2;--tf-progress:#2d3440;',
+	' --tf-shadow:0 1px 4px rgba(0,0,0,.35);--tf-shadow-hover:0 8px 20px rgba(0,0,0,.5);',
+	' --tf-hero-a:rgba(30,136,229,.24);--tf-hero-b:rgba(38,198,162,.14);',
+	' --tf-ok:#5fd08a;--tf-ok-bg:rgba(95,208,138,.16);--tf-err:#ff7b72;--tf-err-bg:rgba(255,123,114,.16);',
+	' --tf-warn:#f5c451;--tf-warn-bg:rgba(245,196,81,.16);--tf-info:#6cb6ff;--tf-info-bg:rgba(108,182,255,.16);',
+	' --tf-pre-bg:#0d1117;--tf-pre-fg:#dbe4f0;--tf-pre-border:#2b3342}',
 	'.tf-hero{display:flex;align-items:center;gap:15px;padding:18px 22px;border-radius:14px;',
-	' background:linear-gradient(120deg,rgba(30,136,229,.12),rgba(38,198,162,.09));',
-	' border:1px solid var(--border-color,#e5e7eb);margin-bottom:18px}',
+	' background:linear-gradient(120deg,var(--tf-hero-a),var(--tf-hero-b));',
+	' border:1px solid var(--tf-border);margin-bottom:18px}',
 	'.tf-hero-icon{width:46px;height:46px;flex:0 0 46px;border-radius:13px;',
 	' background:linear-gradient(135deg,#1e88e5,#26c6a2);color:#fff;',
 	' display:flex;align-items:center;justify-content:center;font-size:21px;font-weight:700;',
@@ -18,17 +34,17 @@ var CSS = [
 	'.tf-hero p{margin:4px 0 0;font-size:13px;opacity:.75;line-height:1.5}',
 	'.tf-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:12px;margin-bottom:18px}',
 	'.tf-card{position:relative;overflow:hidden;padding:14px 16px;border-radius:12px;',
-	' background:var(--body-bg,#fff);border:1px solid var(--border-color,#e5e7eb);',
-	' box-shadow:0 1px 4px rgba(0,0,0,.04);transition:transform .15s,box-shadow .15s}',
-	'.tf-card:hover{transform:translateY(-2px);box-shadow:0 6px 16px rgba(0,0,0,.08)}',
+	' background:var(--tf-bg);border:1px solid var(--tf-border);',
+	' box-shadow:var(--tf-shadow);transition:transform .15s,box-shadow .15s}',
+	'.tf-card:hover{transform:translateY(-2px);box-shadow:var(--tf-shadow-hover)}',
 	'.tf-card::before{content:"";position:absolute;left:0;top:0;bottom:0;width:3px;background:var(--tf-accent,#1e88e5)}',
-	'.tf-card-label{font-size:12px;color:var(--subtle-color,#6b7280);display:flex;align-items:center;gap:6px}',
+	'.tf-card-label{font-size:12px;color:var(--tf-muted);display:flex;align-items:center;gap:6px}',
 	'.tf-card-value{font-size:21px;font-weight:650;margin-top:7px;line-height:1.25;word-break:break-all}',
 	'.tf-card-sub{font-size:11px;opacity:.65;margin-top:3px}',
-	'.tf-panel{border:1px solid var(--border-color,#e5e7eb);border-radius:12px;margin-bottom:16px;',
-	' background:var(--body-bg,#fff);overflow:hidden;box-shadow:0 1px 3px rgba(0,0,0,.03)}',
+	'.tf-panel{border:1px solid var(--tf-border);border-radius:12px;margin-bottom:16px;',
+	' background:var(--tf-bg);overflow:hidden;box-shadow:var(--tf-shadow)}',
 	'.tf-panel-head{padding:11px 16px;font-weight:600;font-size:14px;',
-	' border-bottom:1px solid var(--border-color,#e5e7eb);background:var(--input-bg,#f8fafc);',
+	' border-bottom:1px solid var(--tf-border);background:var(--tf-head);',
 	' display:flex;align-items:center;justify-content:space-between;gap:10px}',
 	'.tf-panel-title{display:flex;align-items:center;gap:9px}',
 	'.tf-panel-title::before{content:"";width:4px;height:15px;border-radius:2px;background:#1e88e5}',
@@ -36,20 +52,20 @@ var CSS = [
 	'.tf-actions{display:flex;flex-wrap:wrap;gap:8px;margin-bottom:16px}',
 	'.tf-actions .cbi-button{border-radius:8px;padding:6px 14px}',
 	'.tf-table{width:100%;border-collapse:collapse}',
-	'.tf-table td{padding:9px 8px;border-bottom:1px solid var(--border-color,#eef0f3);font-size:13px;vertical-align:middle}',
+	'.tf-table td{padding:9px 8px;border-bottom:1px solid var(--tf-border-soft);font-size:13px;vertical-align:middle}',
 	'.tf-table tr:last-child td{border-bottom:none}',
-	'.tf-table td:first-child{width:195px;color:var(--subtle-color,#6b7280)}',
+	'.tf-table td:first-child{width:195px;color:var(--tf-muted)}',
 	'.tf-badge{display:inline-block;padding:2px 9px;border-radius:999px;font-size:11px;font-weight:600}',
-	'.tf-badge.ok{background:rgba(46,158,91,.15);color:#2e9e5b}',
-	'.tf-badge.err{background:rgba(217,83,79,.15);color:#d9534f}',
-	'.tf-badge.warn{background:rgba(240,173,78,.2);color:#c47f17}',
-	'.tf-badge.info{background:rgba(30,136,229,.15);color:#1e88e5}',
-	'.tf-progress{height:10px;border-radius:999px;background:var(--input-bg,#e5e7eb);overflow:hidden}',
+	'.tf-badge.ok{background:var(--tf-ok-bg);color:var(--tf-ok)}',
+	'.tf-badge.err{background:var(--tf-err-bg);color:var(--tf-err)}',
+	'.tf-badge.warn{background:var(--tf-warn-bg);color:var(--tf-warn)}',
+	'.tf-badge.info{background:var(--tf-info-bg);color:var(--tf-info)}',
+	'.tf-progress{height:10px;border-radius:999px;background:var(--tf-progress);overflow:hidden}',
 	'.tf-progress-bar{height:100%;width:0;background:linear-gradient(90deg,#1e88e5,#26c6a2);transition:width .3s}',
 	'.tf-log{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.65;',
-	' background:#101828;color:#dbe4f0;padding:13px 15px;border-radius:10px;',
+	' background:var(--tf-pre-bg);color:var(--tf-pre-fg);padding:13px 15px;border-radius:10px;',
 	' max-height:460px;overflow:auto;white-space:pre-wrap;word-break:break-word;',
-	' border:1px solid #243044;min-height:120px}',
+	' border:1px solid var(--tf-pre-border);min-height:120px}',
 	'.tf-log-tools{display:flex;flex-wrap:wrap;align-items:center;gap:8px}',
 	'.tf-log-tools .cbi-button{border-radius:8px;padding:5px 12px}',
 	'.tf-log-tools select{border-radius:8px;padding:5px 8px}',
@@ -80,7 +96,39 @@ return baseclass.extend({
 		return !!(node && document.body && document.body.contains(node));
 	},
 
+	// 按当前 LuCI 主题实际背景亮度判断明暗，给 <html> 打 tf-dark 类，供样式切换深浅色变量
+	syncDark: function() {
+		if (typeof document === 'undefined' || !document.documentElement)
+			return;
+		var els = [
+			document.body,
+			document.documentElement,
+			document.getElementById('maincontent'),
+			document.querySelector('.main-container'),
+			document.querySelector('.content')
+		];
+		var lum = null;
+		for (var i = 0; i < els.length && lum === null; i++) {
+			if (!els[i]) continue;
+			var bg = '';
+			try { bg = getComputedStyle(els[i]).backgroundColor || ''; } catch (e) { continue; }
+			var m = bg.match(/rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)(?:[,\s\/]+([\d.]+))?\s*\)/);
+			if (!m) continue;
+			var a = (m[4] === undefined || m[4] === '') ? 1 : parseFloat(m[4]);
+			if (a < 0.1) continue;
+			lum = 0.299 * Number(m[1]) + 0.587 * Number(m[2]) + 0.114 * Number(m[3]);
+		}
+		if (lum === null) return;
+		document.documentElement.classList.toggle('tf-dark', lum < 128);
+	},
+
 	injectStyle: function() {
+		var self = this;
+		self.syncDark();
+		// 主题切换（手动切换暗色/跟随系统变化）后重新判断；全局只留一个定时器
+		if (window.__tfDarkTimer === undefined) {
+			window.__tfDarkTimer = setInterval(function() { self.syncDark(); }, 1200);
+		}
 		if (document.getElementById('tf-ui-style'))
 			return;
 		document.head.appendChild(E('style', { 'id': 'tf-ui-style' }, [CSS]));
