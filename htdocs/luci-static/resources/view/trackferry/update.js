@@ -180,12 +180,6 @@ return view.extend({
 		});
 	},
 
-	saveChoices: function() {
-		uci.set('trackferry', 'update', 'release_version', this.relSelect.value);
-		uci.set('trackferry', 'update', 'arch', this.archSelect.value);
-		return Promise.resolve(uci.save()).then(function() { return Promise.resolve(uci.apply()); });
-	},
-
 	startDownload: function() {
 		var self = this;
 		var ver = self.relSelect.value;
@@ -193,9 +187,7 @@ return view.extend({
 			self.setDlMsg(_('Please select a release version first'));
 			return Promise.resolve();
 		}
-		return this.saveChoices().then(function() {
-			return tf.callCtl(['download', ver, '0']);
-		}).then(function(res) {
+		return tf.callCtl(['download', ver, '0', self.archSelect.value]).then(function(res) {
 			self.setDlMsg(res.msg || _('Download started'));
 			return self.refreshProgress();
 		}).catch(function(e) { self.setDlMsg(e.message); });
