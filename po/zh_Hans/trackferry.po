@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-trackferry 1.3.6\n"
+"Project-Id-Version: luci-app-trackferry 1.3.7\n"
 "Report-Msgid-Bugs-To: \n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -22,6 +22,15 @@ msgstr "音箱取歌地址，如 http://192.168.1.1:18561；留空则自动填�
 
 msgid "Adds Web/TV TCP and 5353/1900 UDP rules to /etc/config/firewall."
 msgstr "在 /etc/config/firewall 中添加 Web/TV TCP 与 5353/1900 UDP 规则。"
+
+msgid "All levels"
+msgstr "全部级别"
+
+msgid "All runtime logs written by the TrackFerry service: filter by topic, level or keyword."
+msgstr "TrackFerry 服务写出的全部运行日志，可按主题、级别或关键字筛选。"
+
+msgid "All topics"
+msgstr "全部主题"
 
 msgid "Architecture"
 msgstr "运行架构"
@@ -74,9 +83,6 @@ msgstr "点「保存并应用」后重新生成 config.yaml、/cache 软链与�
 msgid "Close"
 msgstr "关闭"
 
-msgid "Combined service output, daemon events and automatic / manual update logs."
-msgstr "合并显示服务输出、守护进程事件以及自动/手动更新日志。"
-
 msgid "Comma-separated name fragments; * means all, empty means none."
 msgstr "逗号分隔的名字片段；* 表示全部，留空表示不允许。"
 
@@ -122,6 +128,9 @@ msgstr "当前版本"
 msgid "Data directory"
 msgstr "数据目录"
 
+msgid "Debug"
+msgstr "调试"
+
 msgid "Detected Architecture"
 msgstr "识别架构"
 
@@ -145,6 +154,9 @@ msgstr "从官方 GitHub Release 下载 Linux 二进制，支持架构自动识�
 
 msgid "Downloading"
 msgstr "下载中"
+
+msgid "Error"
+msgstr "错误"
 
 msgid "Failed"
 msgstr "失败"
@@ -191,6 +203,9 @@ msgstr "空闲"
 msgid "If the admin password is already set, log in directly. To reset it in binary mode, run:"
 msgstr "若管理密码已经设置过，直接登录即可。二进制模式下忘记密码可执行："
 
+msgid "Info"
+msgstr "信息"
+
 msgid "Installed Information"
 msgstr "当前安装信息"
 
@@ -202,6 +217,9 @@ msgstr "响应格式异常："
 
 msgid "LAN casting (DLNA / Chromecast)"
 msgstr "局域网投放（DLNA / Chromecast）"
+
+msgid "Level"
+msgstr "级别"
 
 msgid "Lines"
 msgstr "显示行数"
@@ -241,6 +259,9 @@ msgstr "音乐文件夹（可选）"
 
 msgid "No logs yet. Start the service first."
 msgstr "暂无日志，请先启动服务。"
+
+msgid "No matching log entries"
+msgstr "没有匹配的日志"
 
 msgid "No output; make sure the service is running."
 msgstr "暂无输出，请确认服务已运行"
@@ -320,6 +341,9 @@ msgstr "运行中"
 msgid "Runtime Information"
 msgstr "运行信息"
 
+msgid "Search keyword"
+msgstr "搜索关键字"
+
 msgid "Select a release"
 msgstr "选择发布版本"
 
@@ -368,11 +392,17 @@ msgstr "存放 config.yaml 与临时下载文件，对应 TRACKFERRY_CONFIG。"
 msgid "Stores database, credentials and app settings (data_dir in config.yaml)."
 msgstr "存放数据库、登录凭据与应用设置，对应 config.yaml 中的 data_dir。"
 
+msgid "Structured runtime logs written by the TrackFerry binary; filter by topic or level. Download and update logs are on the Download & Update page."
+msgstr "官方二进制写入的结构化运行日志，可按主题或级别筛选；下载/更新日志见「下载与更新」页面。"
+
 msgid "TV port"
 msgstr "TV 端口"
 
 msgid "Target Architecture"
 msgstr "目标架构"
+
+msgid "Topic"
+msgstr "主题"
 
 msgid "TrackFerry"
 msgstr "TrackFerry"
@@ -404,6 +434,9 @@ msgstr "无损转 MP3 用，留空则使用 PATH 中的 ffmpeg。"
 msgid "Usually \"lan\"; use * for any zone."
 msgstr "一般填 lan；如需任意区域可填 *。"
 
+msgid "Warn"
+msgstr "注意"
+
 msgid "Web & speaker media port"
 msgstr "Web 与音箱取歌端口"
 
@@ -415,9 +448,6 @@ msgstr "关闭时，进程异常退出后不再拉起。"
 
 msgid "Window / Threshold"
 msgstr "统计窗口 / 阈值"
-
-msgid "[app] TrackFerry service output · [daemon] startup, crash guard and auto-update checks · [update] download, verification, cleanup and restart."
-msgstr "[app] TrackFerry 服务输出 · [daemon] 启动、崩溃保护与自动更新检查 · [update] 下载、校验、清理与重启。"
 
 msgid "e.g. :18561; the TCP port is opened in the firewall automatically."
 msgstr "如 :18561；对应 TCP 端口会自动放行。"

@@ -405,22 +405,26 @@ do_ports_action() {
 	echo '{"ok":true,"msg":"防火墙规则已更新"}'
 }
 
+# 程序运行日志：优先读官方二进制的结构化环形日志（$DATA_DIR/events.jsonl，一行一条 JSON，
+# 含 level/topic/message/attrs，供前端按主题/级别筛选）；不存在时回退 console.log 纯文本。
 do_logs() {
-	local lines="${1:-300}" f tmpf="$RUN_DIR/.logs-merged.$$"
+	local lines="${1:-300}" ddir src content
 	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=300
-	: > "$tmpf"
-	for f in "$RUN_DIR/console.log" "$RUN_DIR/events.log" "$RUN_DIR/update.log"; do
-		[ -f "$f" ] || continue
-		case "$f" in
-			*console.log) awk '{print "[app] " $0}' "$f" 2>/dev/null ;;
-			*events.log)  awk '{print "[daemon] " $0}' "$f" 2>/dev/null ;;
-			*update.log)  awk '{print "[update] " $0}' "$f" 2>/dev/null ;;
-		esac >> "$tmpf"
-	done
-	tail -n "$lines" "$tmpf" > "$RUN_DIR/.logs-merged" 2>/dev/null || : > "$RUN_DIR/.logs-merged"
-	rm -f "$tmpf"
-	printf '{"log":"'
-	cat "$RUN_DIR/.logs-merged" | json_stream
+	ddir=$(data_dir)
+	if [ -r "$ddir/events.jsonl" ] || [ -r "$ddir/events.jsonl.1" ]; then
+		src="jsonl"
+		content=$(
+			{
+				[ -r "$ddir/events.jsonl.1" ] && cat "$ddir/events.jsonl.1" 2>/dev/null
+				[ -r "$ddir/events.jsonl" ] && cat "$ddir/events.jsonl" 2>/dev/null
+			} | tail -n "$lines"
+		)
+	else
+		src="text"
+		content=$(tail -n "$lines" "$RUN_DIR/console.log" 2>/dev/null)
+	fi
+	printf '{"format":"%s","log":"' "$src"
+	printf '%s' "$content" | json_stream
 	printf '"}\n'
 }
 
@@ -549,11 +553,11 @@ do_releases_refresh() {
 }
 
 do_clear_logs() {
+	local ddir; ddir=$(data_dir)
 	: > "$RUN_DIR/console.log" 2>/dev/null || true
-	: > "$RUN_DIR/events.log" 2>/dev/null || true
-	: > "$RUN_DIR/update.log" 2>/dev/null || true
-	: > "$RUN_DIR/.logs-merged" 2>/dev/null || true
-	echo '{"ok":true,"msg":"日志已清空"}'
+	: > "$ddir/events.jsonl" 2>/dev/null || true
+	: > "$ddir/events.jsonl.1" 2>/dev/null || true
+	echo '{"ok":true,"msg":"运行日志已清空"}'
 }
 
 do_config_show() {
