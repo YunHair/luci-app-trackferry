@@ -14,7 +14,7 @@ return view.extend({
 		var body = E('div', { 'class': 'tf-wrap' }, [
 			tf.hero(
 				_('TrackFerry · Status'),
-				_('LuCI frontend + official Linux binary mode; live process resources and crash guard status.'),
+				_('LuCI frontend + official Linux binary mode; live process states and resources.'),
 				'TF'
 			),
 
@@ -41,18 +41,6 @@ return view.extend({
 					tf.row(_('Port / TV Port'), E('span', { 'id': 'tf-ports' }, ['-'])),
 					tf.row(_('Speaker Media URL'), E('span', { 'id': 'tf-publicurl' }, ['-'])),
 					tf.row(_('Detected Architecture'), E('span', { 'id': 'tf-arch' }, ['-']))
-				])
-			]),
-
-			tf.panel(_('Crash Guard & Auto-Restart'), [
-				E('table', { 'class': 'table tf-table' }, [
-					tf.row(_('Crashes in Window'), E('span', { 'id': 'tf-crashes' }, ['-'])),
-					tf.row(_('Window / Threshold'), E('span', { 'id': 'tf-window' }, ['-'])),
-					tf.row(_('Restart Delay / Max Retries'), E('span', { 'id': 'tf-restart' }, ['-'])),
-					tf.row(_('Consecutive Restarts / Auto-Restart'), E('span', { 'id': 'tf-consec' }, ['-'])),
-					E('tr', {}, [ E('td', {}, []), E('td', {}, [
-						tf.btn(_('Reset Crash Stats'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.action('reset-crash'); }))
-					]) ])
 				])
 			])
 		]);
@@ -104,10 +92,6 @@ return view.extend({
 			n.querySelector('#tf-publicurl').textContent = s.public_base_url || _('Not set');
 			n.querySelector('#tf-arch').textContent = s.arch + ' · ' + s.release_version;
 
-			n.querySelector('#tf-crashes').textContent = s.crashes + ' / ' + s.crash_threshold + (s.state === 'crashed' ? ' ' + _('(limit reached)') : '');
-			n.querySelector('#tf-window').textContent = s.crash_window + 's / ' + s.crash_threshold + ' ' + _('times');
-			n.querySelector('#tf-restart').textContent = s.restart_delay + 's / ' + (s.max_retries || _('unlimited'));
-			n.querySelector('#tf-consec').textContent = s.consecutive_restarts + ' / ' + (s.auto_restart ? _('On') : _('Off'));
 		}).catch(function(e) {
 			var el = self.node && self.node.querySelector('#tf-state');
 			if (el) el.textContent = _('Failed to fetch status:') + e.message;

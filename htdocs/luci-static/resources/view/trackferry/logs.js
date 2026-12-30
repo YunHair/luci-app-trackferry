@@ -52,6 +52,18 @@ return view.extend({
 				'LOG'
 			),
 
+			tf.panel(_('Crash Guard & Auto-Restart'), [
+				E('table', { 'class': 'table tf-table' }, [
+					tf.row(_('Crashes in Window'), E('span', { 'id': 'tf-crashes' }, ['-'])),
+					tf.row(_('Window / Threshold'), E('span', { 'id': 'tf-window' }, ['-'])),
+					tf.row(_('Restart Delay / Max Retries'), E('span', { 'id': 'tf-restart' }, ['-'])),
+					tf.row(_('Consecutive Restarts / Auto-Restart'), E('span', { 'id': 'tf-consec' }, ['-'])),
+					E('tr', {}, [ E('td', {}, []), E('td', {}, [
+						tf.btn(_('Reset Crash Stats'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.resetCrash(); }))
+					]) ])
+				])
+			]),
+
 			tf.panel(_('Logs'), [
 				E('div', { 'class': 'tf-log-tools', 'style': 'margin-bottom:10px' }, [
 					E('span', { 'style': 'font-size:13px' }, [_('Topic')]),
@@ -93,8 +105,13 @@ return view.extend({
 	refreshLogs: function() {
 		var self = this;
 		var lines = (self.linesSelect && self.linesSelect.value) || '300';
-		return tf.callCtl(['logs', lines]).then(function(res) {
+		return Promise.all([
+			tf.callCtl(['logs', lines]),
+			tf.callCtl(['status']).catch(function() { return null; })
+		]).then(function(r) {
+			var res = r[0];
 			if (!tf.alive(self.node)) return;
+			if (r[1]) self.applyCrash(r[1]);
 			var raw = res.log || '';
 			var rows = raw.split('\n');
 			var arr = [];
@@ -195,6 +212,28 @@ return view.extend({
 			pre.scrollTop = pre.scrollHeight;
 			self._scrolled = true;
 		}
+	},
+
+	applyCrash: function(s) {
+		var n = this.node;
+		if (!n || !s) return;
+		var e;
+		if ((e = n.querySelector('#tf-crashes')))
+			e.textContent = s.crashes + ' / ' + s.crash_threshold + (s.state === 'crashed' ? ' ' + _('(limit reached)') : '');
+		if ((e = n.querySelector('#tf-window')))
+			e.textContent = s.crash_window + 's / ' + s.crash_threshold + ' ' + _('times');
+		if ((e = n.querySelector('#tf-restart')))
+			e.textContent = s.restart_delay + 's / ' + (s.max_retries || _('unlimited'));
+		if ((e = n.querySelector('#tf-consec')))
+			e.textContent = s.consecutive_restarts + ' / ' + (s.auto_restart ? _('On') : _('Off'));
+	},
+
+	resetCrash: function() {
+		var self = this;
+		return tf.callCtl(['reset-crash']).then(function(res) {
+			tf.notify(res.msg, res.ok === false);
+			return self.refreshLogs();
+		}).catch(function(e) { tf.notify(e.message, true); });
 	},
 
 	clearLogs: function() {
