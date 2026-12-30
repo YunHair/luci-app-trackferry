@@ -335,6 +335,7 @@ do_status() {
 	printf '  "version": "%s",\n' "$(json_escape "$ver")"
 	printf '  "binary": "%s",\n' "$(json_escape "$bin")"
 	printf '  "config_file": "%s",\n' "$(json_escape "$(config_file)")"
+	printf '  "config_dir": "%s",\n' "$(json_escape "$(config_dir)")"
 	printf '  "data_dir": "%s",\n' "$(json_escape "$(data_dir)")"
 	printf '  "cache_dir": "%s",\n' "$(json_escape "$(cache_dir)")"
 	printf '  "listen": "%s",\n' "$(json_escape "$listen")"

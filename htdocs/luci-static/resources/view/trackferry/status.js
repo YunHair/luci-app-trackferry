@@ -40,7 +40,11 @@ return view.extend({
 					tf.row(_('Web Admin URL'), E('span', { 'id': 'tf-weburl' }, ['-'])),
 					tf.row(_('Port / TV Port'), E('span', { 'id': 'tf-ports' }, ['-'])),
 					tf.row(_('Speaker Media URL'), E('span', { 'id': 'tf-publicurl' }, ['-'])),
-					tf.row(_('Detected Architecture'), E('span', { 'id': 'tf-arch' }, ['-']))
+					tf.row(_('Detected Architecture'), E('span', { 'id': 'tf-arch' }, ['-'])),
+				tf.row(_('Binary Path'), E('span', { 'id': 'tf-binpath' }, ['-'])),
+				tf.row(_('Config Directory'), E('span', { 'id': 'tf-cfgdir' }, ['-'])),
+				tf.row(_('Data Directory'), E('span', { 'id': 'tf-datadir' }, ['-'])),
+				tf.row(_('Cache Directory'), E('span', { 'id': 'tf-cachedir' }, ['-']))
 				])
 			])
 		]);
@@ -90,7 +94,11 @@ return view.extend({
 			]);
 			n.querySelector('#tf-ports').textContent = s.listen + ' / ' + s.tv_listen;
 			n.querySelector('#tf-publicurl').textContent = s.public_base_url || _('Not set');
-			n.querySelector('#tf-arch').textContent = s.arch + ' · ' + s.release_version;
+			n.querySelector('#tf-arch').textContent = s.arch + ((s.release_version && s.release_version !== 'latest') ? ' · ' + s.release_version : '');
+			n.querySelector('#tf-binpath').textContent = s.binary || '-';
+			n.querySelector('#tf-cfgdir').textContent = s.config_dir || '-';
+			n.querySelector('#tf-datadir').textContent = s.data_dir || '-';
+			n.querySelector('#tf-cachedir').textContent = s.cache_dir || '-';
 
 		}).catch(function(e) {
 			var el = self.node && self.node.querySelector('#tf-state');
