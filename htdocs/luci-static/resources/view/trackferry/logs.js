@@ -17,6 +17,24 @@ return view.extend({
 			E('option', { 'value': '1000' }, ['1000'])
 		]);
 
+		var levelSelect = E('select', { 'class': 'cbi-input-select', 'id': 'tf-log-level' }, [
+			E('option', { 'value': '' }, [_('All levels')]),
+			E('option', { 'value': 'debug' }, [_('Debug')]),
+			E('option', { 'value': 'info' }, [_('Info')]),
+			E('option', { 'value': 'warn' }, [_('Warn')]),
+			E('option', { 'value': 'error' }, [_('Error')])
+		]);
+		levelSelect.addEventListener('change', function() { self.renderLog(); });
+
+		var searchInput = E('input', {
+			'class': 'cbi-input-text',
+			'id': 'tf-log-q',
+			'type': 'search',
+			'placeholder': _('Search keyword'),
+			'style': 'max-width:170px'
+		});
+		searchInput.addEventListener('input', function() { self.renderLog(); });
+
 		var autoToggle = E('label', { 'style': 'display:inline-flex;align-items:center;gap:5px;font-size:13px' }, [
 			E('input', { 'type': 'checkbox', 'id': 'tf-log-auto', 'checked': 'checked' }, []),
 			_('Auto-refresh')
@@ -43,6 +61,9 @@ return view.extend({
 
 			tf.panel(_('Logs'), [
 				E('div', { 'class': 'tf-log-tools', 'style': 'margin-bottom:10px' }, [
+					E('span', { 'style': 'font-size:13px' }, [_('Level')]),
+					levelSelect,
+					searchInput,
 					E('span', { 'style': 'font-size:13px' }, [_('Lines')]),
 					linesSelect,
 					autoToggle,
@@ -51,13 +72,15 @@ return view.extend({
 				]),
 				E('pre', { 'class': 'tf-log', 'id': 'tf-logs' }, [_('Loading…')]),
 				E('p', { 'class': 'tf-note' }, [
-					_('Runtime logs of the TrackFerry service, service lifecycle events and LuCI control actions. Download and update logs are on the Download & Update page.')
+					_('Runtime logs of the TrackFerry service, service lifecycle events and LuCI control actions; filter by level or keyword. Download and update logs are on the Download & Update page.')
 				])
 			])
 		]);
 
 		this.node = body;
 		this.linesSelect = linesSelect;
+		this.levelSelect = levelSelect;
+		this.searchInput = searchInput;
 		this.autoToggle = autoToggle;
 		this.entries = null;
 		linesSelect.addEventListener('change', function() { self.refreshLogs(); });
@@ -134,14 +157,26 @@ return view.extend({
 		var pre = n.querySelector('#tf-logs');
 		if (!pre) return;
 		var entries = self.entries || [];
-		if (!entries.length) {
+		var level = (self.levelSelect && self.levelSelect.value) || '';
+		var q = ((self.searchInput && self.searchInput.value) || '').trim().toLowerCase();
+		var out = [];
+		for (var i = 0; i < entries.length; i++) {
+			var e = entries[i];
+			if (level && e.level !== level) continue;
+			if (q) {
+				var hay = ((e.message || '') + ' ' + (e.topic || '') + ' ' + JSON.stringify(e.attrs || {})).toLowerCase();
+				if (hay.indexOf(q) < 0) continue;
+			}
+			out.push(e);
+		}
+		if (!out.length) {
 			dom.content(pre, [ E('span', { 'class': 'tf-note' }, [
-				_('No logs yet. Start the service first.')
+				entries.length ? _('No matching log entries') : _('No logs yet. Start the service first.')
 			]) ]);
 			return;
 		}
 		var nearBottom = pre.scrollTop + pre.clientHeight >= pre.scrollHeight - 40;
-		dom.content(pre, entries.map(function(e) { return self.lineNode(e); }));
+		dom.content(pre, out.map(function(e) { return self.lineNode(e); }));
 		if (nearBottom || !self._scrolled) {
 			pre.scrollTop = pre.scrollHeight;
 			self._scrolled = true;

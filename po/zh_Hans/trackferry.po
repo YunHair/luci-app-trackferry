@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-trackferry 1.3.10\n"
+"Project-Id-Version: luci-app-trackferry 1.4.0\n"
 "Report-Msgid-Bugs-To: \n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -22,6 +22,9 @@ msgstr "音箱取歌地址，如 http://192.168.1.1:18561；留空则自动填�
 
 msgid "Adds Web/TV TCP and 5353/1900 UDP rules to /etc/config/firewall."
 msgstr "在 /etc/config/firewall 中添加 Web/TV TCP 与 5353/1900 UDP 规则。"
+
+msgid "All levels"
+msgstr "全部级别"
 
 msgid "All runtime logs written by the TrackFerry service."
 msgstr "TrackFerry 服务写出的全部运行日志。"
@@ -221,6 +224,9 @@ msgstr "响应格式异常："
 msgid "LAN casting (DLNA / Chromecast)"
 msgstr "局域网投放（DLNA / Chromecast）"
 
+msgid "Level"
+msgstr "级别"
+
 msgid "Lines"
 msgstr "显示行数"
 
@@ -259,6 +265,9 @@ msgstr "音乐文件夹（可选）"
 
 msgid "No logs yet. Start the service first."
 msgstr "暂无日志，请先启动服务。"
+
+msgid "No matching log entries"
+msgstr "没有匹配的日志"
 
 msgid "No output; make sure the service is running."
 msgstr "暂无输出，请确认服务已运行"
@@ -338,8 +347,11 @@ msgstr "运行中"
 msgid "Runtime Information"
 msgstr "运行信息"
 
-msgid "Runtime logs of the TrackFerry service, service lifecycle events and LuCI control actions. Download and update logs are on the Download & Update page."
-msgstr "TrackFerry 服务运行日志、服务启停事件与 LuCI 界面操作记录；下载/更新日志见「下载与更新」页面。"
+msgid "Runtime logs of the TrackFerry service, service lifecycle events and LuCI control actions; filter by level or keyword. Download and update logs are on the Download & Update page."
+msgstr "TrackFerry 服务运行日志、服务启停事件与 LuCI 界面操作记录，可按级别或关键字筛选；下载/更新日志见「下载与更新」页面。"
+
+msgid "Search keyword"
+msgstr "搜索关键字"
 
 msgid "Select a release"
 msgstr "选择发布版本"
