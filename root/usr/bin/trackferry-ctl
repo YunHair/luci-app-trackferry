@@ -155,28 +155,50 @@ crash_count() {
 }
 
 proc_metrics() {
-	local pid="$1" cpu="0" mempct="0" threads="0" rss="0" vms="0"
-	local st j1 j2 hz="100" u1 u2 pages ps memtotal
+	local pid="$1" cpu="" mempct="0" threads="0" rss="0" vms="0"
+	local st ja jb ua ub hz="100" pages ps memtotal dt
+	local cache="$RUN_DIR/cpu_stat" c_pid c_j c_u
 	[ -n "$pid" ] && [ -d "/proc/$pid" ] || { echo 'cpu=0 rss=0 vms=0 threads=0 mempct=0'; return; }
 
-	# CPU：用 /proc/uptime 计时（BusyBox date 不支持 %N），采样 1 秒
+	# CPU：优先与上次 status 调用的采样快照做差（窗口=两次刷新间隔，通常 5 秒，
+	# 分辨率 0.2%，避免 1 秒窗口 + 10ms tick 粒度下轻负载进程永远读成 0.0%）。
+	# 无快照/快照过期/间隔过短时，退回 1 秒瞬时采样。
+	if command -v getconf >/dev/null 2>&1; then
+		hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
+	fi
+	[ -n "$hz" ] && [ "$hz" -gt 0 ] 2>/dev/null || hz=100
+
 	if [ -r "/proc/$pid/stat" ] && [ -r /proc/uptime ]; then
 		st=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null)
-		j1=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
-		u1=$(awk '{print $1}' /proc/uptime 2>/dev/null)
-		sleep 1
-		st=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null)
-		j2=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
-		u2=$(awk '{print $1}' /proc/uptime 2>/dev/null)
-		if command -v getconf >/dev/null 2>&1; then
-			hz=$(getconf CLK_TCK 2>/dev/null || echo 100)
-		fi
-		[ -n "$hz" ] && [ "$hz" -gt 0 ] 2>/dev/null || hz=100
-		if [ -n "$j1" ] && [ -n "$j2" ] && [ -n "$u1" ] && [ -n "$u2" ]; then
-			cpu=$(awk -v d="$((j2 - j1))" -v h="$hz" -v t0="$u1" -v t1="$u2" \
-				'BEGIN{ dt=t1-t0; if(dt>0) printf "%.1f", d/h/dt*100; else printf "0.0" }')
+		ja=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
+		ua=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+		jb="$ja"; ub="$ua"
+		if [ -n "$ja" ] && [ -n "$ua" ]; then
+			if [ -r "$cache" ]; then
+				read -r c_pid c_j c_u < "$cache" 2>/dev/null || true
+			fi
+			if [ "$c_pid" = "$pid" ] && [ -n "$c_j" ] && [ -n "$c_u" ] && [ "$ja" -ge "$c_j" ] 2>/dev/null; then
+				dt=$(awk -v a="$c_u" -v b="$ua" 'BEGIN{print b-a}' 2>/dev/null)
+				if [ -n "$dt" ] && awk -v x="$dt" 'BEGIN{exit !(x >= 0.5 && x <= 30)}'; then
+					cpu=$(awk -v d="$((ja - c_j))" -v h="$hz" -v dt="$dt" 'BEGIN{ printf "%.1f", d/h/dt*100 }')
+				fi
+			fi
+			if [ -z "$cpu" ]; then
+				sleep 1
+				st=$(sed 's/^.*) //' "/proc/$pid/stat" 2>/dev/null)
+				jb=$(printf '%s' "$st" | awk '{print $12+$13}' 2>/dev/null)
+				ub=$(awk '{print $1}' /proc/uptime 2>/dev/null)
+				if [ -n "$jb" ] && [ -n "$ub" ] && [ "$jb" -ge "$ja" ] 2>/dev/null; then
+					dt=$(awk -v a="$ua" -v b="$ub" 'BEGIN{print b-a}' 2>/dev/null)
+					cpu=$(awk -v d="$((jb - ja))" -v h="$hz" -v dt="$dt" 'BEGIN{ if(dt>0) printf "%.1f", d/h/dt*100; else printf "0.0" }')
+				fi
+			fi
+			[ -n "$cpu" ] || cpu="0.0"
+			printf '%s %s %s\n' "$pid" "$jb" "$ub" > "$cache.tmp" 2>/dev/null && \
+				mv -f "$cache.tmp" "$cache" 2>/dev/null || true
 		fi
 	fi
+	[ -n "$cpu" ] || cpu="0"
 
 	if [ -r "/proc/$pid/status" ]; then
 		rss=$(awk '/^VmRSS:/{print $2}' "/proc/$pid/status" 2>/dev/null)
