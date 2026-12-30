@@ -88,14 +88,18 @@ normalize_prefix() {
 
 detect_arch() {
 	local a cfg
-	[ -n "$ARCH_OVERRIDE" ] && { printf '%s' "$ARCH_OVERRIDE"; return; }
+	# "auto" 表示未指定，交由 UCI 配置 / uname 实际检测
+	case "$ARCH_OVERRIDE" in
+		""|auto|AUTO) ;;
+		*) printf '%s' "$ARCH_OVERRIDE"; return ;;
+	esac
 	cfg=$(uci_get update arch 'auto')
 	if [ "$cfg" != "auto" ] && [ -n "$cfg" ]; then printf '%s' "$cfg"; return; fi
 	a=$(uname -m)
 	case "$a" in
 		x86_64|amd64) echo amd64 ;;
 		aarch64|arm64) echo arm64 ;;
-		armv7l|armv7|armv7a|armhf) echo armv7 ;;
+		armv7l|armv7|armv7a|armhf|armv8l|armv8b) echo armv7 ;;
 		*) echo "$a" ;;
 	esac
 }
