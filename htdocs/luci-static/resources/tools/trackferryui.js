@@ -54,14 +54,26 @@ var CSS = [
 	'.tf-log-tools .cbi-button{border-radius:8px;padding:5px 12px}',
 	'.tf-log-tools select{border-radius:8px;padding:5px 8px}',
 	'.tf-note{font-size:12px;opacity:.72;line-height:1.6;margin:8px 0 0}',
+	'.tf-note code,.tf-wrap code{word-break:break-all;overflow-wrap:anywhere;white-space:pre-wrap}',
 	'.tf-inline{display:flex;align-items:center;gap:10px;flex-wrap:wrap}',
 	'.tf-bar-row{display:flex;justify-content:space-between;font-size:13px;margin-bottom:6px}',
+	'/* 弹窗（尤其是移动端）：限制宽度并让长路径/长命令强制换行，避免撑破屏幕 */',
+	'.modal .tf-wrap{max-width:100%;min-width:0;box-sizing:border-box;padding:0 0 6px;overflow-wrap:anywhere}',
+	'.modal .tf-wrap .tf-log{max-width:100%;max-height:45vh}',
+	'.modal .tf-wrap .tf-table td:first-child{width:auto}',
 	'@media(max-width:720px){.tf-grid{grid-template-columns:repeat(2,1fr)}',
-	' .tf-table td:first-child{width:125px}.tf-hero{padding:14px 16px}}'
+	' .tf-table td:first-child{width:125px}.tf-hero{padding:14px 16px}',
+	' .modal,#modal_overlay .modal{max-width:calc(100vw - 16px)!important;box-sizing:border-box}',
+	' .modal .modal-content{padding-left:12px;padding-right:12px}}'
 ].join('\n');
 
 return baseclass.extend({
 	CTL: CTL,
+
+	// 页面切换后旧节点已脱离文档，轮询回调据此停止发请求，避免离开页面后仍持续调用 ctl
+	alive: function(node) {
+		return !!(node && document.body && document.body.contains(node));
+	},
 
 	injectStyle: function() {
 		if (document.getElementById('tf-ui-style'))

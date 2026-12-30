@@ -74,7 +74,7 @@ return view.extend({
 					tf.row(_('Target Architecture'), archSelect)
 				]),
 				E('div', { 'class': 'tf-actions', 'style': 'margin-top:12px;margin-bottom:0' }, [
-					tf.btn(_('Fetch Release List'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.loadReleases(); })),
+					tf.btn(_('Fetch Release List'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.loadReleases(true); })),
 					tf.btn(_('Download & Install Selected'), 'cbi-button-positive', ui.createHandlerFn(this, function() { return self.startDownload(); })),
 					tf.btn(_('Cancel Download'), 'cbi-button-negative', ui.createHandlerFn(this, function() { return self.cancelDownload(); })),
 					E('a', {
@@ -111,9 +111,15 @@ return view.extend({
 		this.refresh();
 		this.refreshProgress();
 		this.refreshUpdateLog();
-		this.loadReleases();
-		poll.add(function() { return self.refreshProgress(); }, 2);
-		poll.add(function() { return self.refreshUpdateLog(); }, 10);
+		this.loadReleases(false);
+		poll.add(function() {
+			if (!tf.alive(self.node)) return;
+			return self.refreshProgress();
+		}, 2);
+		poll.add(function() {
+			if (!tf.alive(self.node)) return;
+			return self.refreshUpdateLog();
+		}, 10);
 
 		return m.render().then(function(mapNode) {
 			var holder = body.querySelector('#tf-update-form');
@@ -158,23 +164,81 @@ return view.extend({
 		}).catch(function(e) { self.setDlMsg(e.message); });
 	},
 
-	loadReleases: function() {
+	applyReleases: function(res) {
 		var self = this;
-		return tf.callCtl(['releases']).then(function(res) {
-			var list = res.releases || [];
+		var list = res.releases || [];
+		var cur = self.relSelect.value || uci.get('trackferry', 'update', 'release_version') || '';
+		var opts = [ E('option', { 'value': '' }, [_('Select a release')]) ];
+		for (var i = 0; i < list.length; i++)
+			opts.push(E('option', { 'value': list[i].tag }, [list[i].tag]));
+		dom.content(self.relSelect, opts);
+		for (var j = 0; j < list.length; j++) {
+			if (list[j].tag === cur) { self.relSelect.value = cur; break; }
+		}
+		self.setRelHint(_('Fetched %d releases').format(list.length));
+	},
+
+	// 轮询后台拉取结果：只读本地缓存文件（cat），非常轻量，不会阻塞 rpcd
+	pollReleases: function(before, seconds) {
+		var self = this;
+		var deadline = Date.now() + (seconds || 30) * 1000;
+		function tick() {
+			if (!tf.alive(self.node)) return Promise.resolve();
+			return tf.callCtl(['releases']).then(function(res) {
+				var rev = Number(res.rev) || 0;
+				if (rev > before) {
+					if (res.ok === false)
+						self.setRelHint(res.msg || _('Failed to fetch releases'));
+					else
+						self.applyReleases(res);
+					return;
+				}
+				if (Date.now() >= deadline) {
+					self.setRelHint(_('Release list fetch timed out. Tap "Fetch Release List" to retry.'));
+					return;
+				}
+				return new Promise(function(resolve) { window.setTimeout(resolve, 1500); }).then(tick);
+			}).catch(function(e) {
+				self.setRelHint(_('Failed to fetch releases: ') + e.message);
+			});
+		}
+		return tick();
+	},
+
+	refreshReleases: function(before) {
+		var self = this;
+		self.setRelHint(_('Fetching release list…'));
+		return tf.callCtl(['releases-refresh']).then(function(res) {
 			if (res.ok === false) {
 				self.setRelHint(res.msg || _('Failed to fetch releases'));
 				return;
 			}
-			var cur = self.relSelect.value || uci.get('trackferry', 'update', 'release_version') || '';
-			var opts = [ E('option', { 'value': '' }, [_('Select a release')]) ];
-			for (var i = 0; i < list.length; i++)
-				opts.push(E('option', { 'value': list[i].tag }, [list[i].tag]));
-			dom.content(self.relSelect, opts);
-			for (var j = 0; j < list.length; j++) {
-				if (list[j].tag === cur) { self.relSelect.value = cur; break; }
+			return self.pollReleases(before || 0, 40);
+		}).catch(function(e) {
+			self.setRelHint(_('Failed to fetch releases: ') + e.message);
+		});
+	},
+
+	loadReleases: function(force) {
+		var self = this;
+		return tf.callCtl(['releases']).then(function(res) {
+			var ts = Number(res.ts) || 0;
+			var rev = Number(res.rev) || 0;
+			if (res.releases && res.releases.length) {
+				self.applyReleases(res);
+				// 首次进入自动刷新过期缓存：后台静默更新，界面不等待
+				if (!force && (Math.floor(Date.now() / 1000) - ts > 600) && !self._bgRefreshing) {
+					self._bgRefreshing = true;
+					self.refreshReleases(rev).then(function() { self._bgRefreshing = false; });
+				}
+				if (!force) return;
+				return self.refreshReleases(rev);
 			}
-			self.setRelHint(_('Fetched %d releases').format(list.length));
+			if (!force && res.ok === false) {
+				self.setRelHint(res.msg || _('Failed to fetch releases'));
+				return;
+			}
+			return self.refreshReleases(rev);
 		}).catch(function(e) {
 			self.setRelHint(_('Failed to fetch releases: ') + e.message);
 		});

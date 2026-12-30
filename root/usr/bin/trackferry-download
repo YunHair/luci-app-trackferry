@@ -117,6 +117,16 @@ api_get() {
 	$CURL_BIN --connect-timeout 10 --max-time 30 --retry 1 -fsSL "${API_BASE}${suffix}" 2>/dev/null
 }
 
+# 发布列表接口专用：短超时、不重试，失败尽快收尾（现在由后台任务调用，不阻塞界面）
+api_get_list() {
+	local suffix="$1" ppx
+	ppx=$(normalize_prefix "$(uci_get update gh_proxy '')")
+	if [ -n "$ppx" ]; then
+		$CURL_BIN --connect-timeout 8 --max-time 12 -fsSL "${ppx}${API_BASE}${suffix}" 2>/dev/null && return 0
+	fi
+	$CURL_BIN --connect-timeout 8 --max-time 12 -fsSL "${API_BASE}${suffix}" 2>/dev/null
+}
+
 apply_dl_prefix() {
 	local url="$1" ppx
 	ppx=$(normalize_prefix "$(uci_get update gh_proxy '')")
@@ -164,18 +174,32 @@ current_version() {
 }
 
 list_releases() {
-	curl_opts
-	local json tags
-	json=$(api_get "/releases?per_page=10") || { echo '{"ok":false,"msg":"无法访问 GitHub API，请检查加速代理或网络"}'; return 1; }
-	tags=$(printf '%s' "$json" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*: *"//; s/"$//' | head -n 10)
-	printf '{"ok":true,"releases":['
-	local first=1 t
-	for t in $tags; do
-		[ "$first" -eq 0 ] && printf ','
-		first=0
-		printf '{"tag":"%s"}' "$(json_escape "$t")"
-	done
-	printf ']}\n'
+	# $1=cache 时把结果原子写入 $RUN_DIR/releases.json，否则直接打印
+	# ts=完成时间（秒，用于判断缓存是否过期）；rev=秒+0.01 秒精度（用于前端判断"本次刷新已完成"）
+	local mode="${1:-}" json tags out ts rev frac first t
+	ts=$(date +%s)
+	frac=$(awk '{split($1,a,"."); print a[2]}' /proc/uptime 2>/dev/null | tr -dc '0-9' | head -c 2)
+	[ -n "$frac" ] || frac=00
+	rev="${ts}${frac}"
+	if ! json=$(api_get_list "/releases?per_page=10"); then
+		out='{"ok":false,"msg":"无法访问 GitHub API，请检查加速代理或网络","releases":[],"ts":'"$ts"',"rev":'"$rev"'}'
+	else
+		tags=$(printf '%s' "$json" | grep -o '"tag_name": *"[^"]*"' | sed 's/.*: *"//; s/"$//' | head -n 10)
+		out='{"ok":true,"releases":['
+		first=1
+		for t in $tags; do
+			[ "$first" -eq 0 ] && out="${out},"
+			first=0
+			out="${out}{\"tag\":\"$(json_escape "$t")\"}"
+		done
+		out="${out}],\"ts\":${ts},\"rev\":${rev}}"
+	fi
+	if [ "$mode" = "cache" ]; then
+		printf '%s\n' "$out" > "$RUN_DIR/releases.json.tmp" 2>/dev/null && \
+			mv -f "$RUN_DIR/releases.json.tmp" "$RUN_DIR/releases.json" 2>/dev/null
+	else
+		printf '%s\n' "$out"
+	fi
 }
 
 # 不依赖 od 扩展选项的 ELF 魔数检测（兼容 BusyBox dd）
@@ -413,7 +437,7 @@ do_download() {
 	progress done 100 "$sz" "$asset_size" "已安装 ${ver} 并重启服务" "$ver" "$arch" "$cur_url"
 }
 
-TARGET=""; FORCE="0"; AUTO="0"; LIST=0
+TARGET=""; FORCE="0"; AUTO="0"; LIST=0; REFRESH_LIST=0
 while [ "$#" -gt 0 ]; do
 	case "$1" in
 		--target) TARGET="$2"; shift 2 ;;
@@ -421,11 +445,15 @@ while [ "$#" -gt 0 ]; do
 		--auto) AUTO="1"; shift ;;
 		--arch) ARCH_OVERRIDE="$2"; shift 2 ;;
 		--list-releases) LIST=1; shift ;;
+		--refresh-releases) REFRESH_LIST=1; shift ;;
 		*) shift ;;
 	esac
 done
 
-if [ "$LIST" -eq 1 ]; then
+if [ "$REFRESH_LIST" -eq 1 ]; then
+	rm -f "$RUN_DIR/releases.pid" 2>/dev/null || true
+	list_releases cache
+elif [ "$LIST" -eq 1 ]; then
 	list_releases
 else
 	do_download "$TARGET" "$FORCE" "$AUTO"

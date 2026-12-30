@@ -524,10 +524,28 @@ do_download_cancel() {
 	echo '{"ok":true,"msg":"已取消"}'
 }
 
+# 发布列表：只读本地缓存（后台刷新写入），保证 rpcd 调用瞬时返回，避免前端 XHR 超时
 do_releases() {
+	if [ -f "$RUN_DIR/releases.json" ]; then
+		cat "$RUN_DIR/releases.json" 2>/dev/null || printf '{"ok":true,"releases":[],"ts":0}\n'
+	else
+		printf '{"ok":true,"releases":[],"ts":0}\n'
+	fi
+}
+
+# 触发后台刷新发布列表（不等待网络），结果由 trackferry-download --refresh-releases 原子写入缓存
+do_releases_refresh() {
 	[ -x "$CTL_BIN" ] || { printf '{"ok":false,"msg":"缺少下载程序"}\n'; return 0; }
-	"$CTL_BIN" --list-releases || printf '{"ok":false,"msg":"无法获取发布版本，请检查网络或加速代理"}\n'
-	return 0
+	if [ -f "$RUN_DIR/releases.pid" ] && [ -d "/proc/$(cat "$RUN_DIR/releases.pid" 2>/dev/null)" ]; then
+		printf '{"ok":true,"started":false}\n'; return 0
+	fi
+	if command -v start-stop-daemon >/dev/null 2>&1; then
+		start-stop-daemon -b -S -m -p "$RUN_DIR/releases.pid" -x "$CTL_BIN" -- --refresh-releases >/dev/null 2>&1
+	else
+		"$CTL_BIN" --refresh-releases >/dev/null 2>&1 &
+		echo $! > "$RUN_DIR/releases.pid"
+	fi
+	printf '{"ok":true,"started":true}\n'
 }
 
 do_clear_logs() {
@@ -561,6 +579,7 @@ case "$1" in
 	download-status) do_download_status ;;
 	download-cancel) do_download_cancel ;;
 	releases)   do_releases ;;
+	releases-refresh) do_releases_refresh ;;
 	config)     do_config_show ;;
-	*) echo '{"ok":false,"msg":"用法: trackferry-ctl status|start|stop|restart|enable|disable|apply|ports|ports-open|ports-close|logs|update-logs|setup-code|version|download|download-status|download-cancel|releases|config|prepare"}'; exit 1 ;;
+	*) echo '{"ok":false,"msg":"用法: trackferry-ctl status|start|stop|restart|enable|disable|apply|ports|ports-open|ports-close|logs|update-logs|setup-code|version|download|download-status|download-cancel|releases|releases-refresh|config|prepare"}'; exit 1 ;;
 esac

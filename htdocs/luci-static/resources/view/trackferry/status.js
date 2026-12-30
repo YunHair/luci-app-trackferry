@@ -31,7 +31,6 @@ return view.extend({
 				tf.btn(_('Start'), 'cbi-button-positive', ui.createHandlerFn(this, function() { return self.action('start'); })),
 				tf.btn(_('Stop'), 'cbi-button-negative', ui.createHandlerFn(this, function() { return self.action('stop'); })),
 				tf.btn(_('Restart'), 'cbi-button-action', ui.createHandlerFn(this, function() { return self.action('restart'); })),
-				tf.btn(_('Port Manager'), 'cbi-button-action', ui.createHandlerFn(this, function() { return self.showPorts(); })),
 				tf.btn(_('Show Setup Code'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.showSetupCode(); })),
 				tf.btn(_('Refresh Now'), 'cbi-button-neutral', ui.createHandlerFn(this, function() { return self.refresh(); }))
 			]),
@@ -60,7 +59,10 @@ return view.extend({
 
 		this.node = body;
 		this.refresh();
-		poll.add(function() { return self.refresh(); }, 5);
+		poll.add(function() {
+			if (!tf.alive(self.node)) return;
+			return self.refresh();
+		}, 5);
 		return body;
 	},
 
@@ -110,38 +112,6 @@ return view.extend({
 			var el = self.node && self.node.querySelector('#tf-state');
 			if (el) el.textContent = _('Failed to fetch status:') + e.message;
 		});
-	},
-
-	showPorts: function() {
-		var self = this;
-		return tf.callCtl(['ports']).then(function(p) {
-			var fwLink = L.env.cgi_base + '/admin/network/firewall/rules';
-			var lines = [
-				E('p', { 'class': 'tf-note' }, [
-					_('Opening ports adds and reloads rules in /etc/config/firewall; you can also manage them in the system firewall.')
-				]),
-				E('table', { 'class': 'table tf-table' }, [
-					E('tr', {}, [
-						E('th', {}, [_('Purpose')]), E('th', {}, [_('Port / Protocol')]), E('th', {}, [_('Firewall Rule')])
-					]),
-					E('tr', {}, [E('td', {}, [_('Web Admin / Speaker Media')]), E('td', {}, [p.web_port + '/TCP']), E('td', {}, [p.rules.web ? tf.badge(_('Open'), 'ok') : _('Not added')])]),
-					E('tr', {}, [E('td', {}, [_('TV Connection')]), E('td', {}, [p.tv_port + '/TCP']), E('td', {}, [p.rules.tv ? tf.badge(_('Open'), 'ok') : _('Not added')])]),
-					E('tr', {}, [E('td', {}, [_('TV / Chromecast Discovery')]), E('td', {}, ['5353/UDP']), E('td', {}, [p.rules.mdns ? tf.badge(_('Open'), 'ok') : _('Not added')])]),
-					E('tr', {}, [E('td', {}, [_('DLNA Search')]), E('td', {}, ['1900/UDP']), E('td', {}, [p.rules.ssdp ? tf.badge(_('Open'), 'ok') : _('Not added')])])
-				]),
-				E('p', { 'style': 'margin-top:14px' }, [
-					tf.btn(_('Open All Ports'), 'cbi-button-positive', ui.createHandlerFn(self, function() {
-						return tf.callCtl(['ports-open']).then(function(r) { tf.notify(r.msg, r.ok === false); return self.showPorts(); });
-					})),
-					' ', tf.btn(_('Remove App Rules'), 'cbi-button-negative', ui.createHandlerFn(self, function() {
-						return tf.callCtl(['ports-close']).then(function(r) { tf.notify(r.msg, r.ok === false); return self.showPorts(); });
-					})),
-					' ', E('a', { 'class': 'cbi-button cbi-button-neutral', 'href': fwLink }, [_('Open System Firewall Rules')]),
-					' ', tf.btn(_('Close'), 'cbi-button-neutral', ui.hideModal)
-				])
-			];
-			ui.showModal(_('Port Management'), [E('div', { 'class': 'tf-wrap' }, lines)]);
-		}).catch(function(e) { tf.notify(e.message, true); });
 	},
 
 	showSetupCode: function() {

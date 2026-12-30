@@ -48,6 +48,7 @@ return view.extend({
 		this.autoToggle = autoToggle;
 		this.refreshLogs();
 		poll.add(function() {
+			if (!tf.alive(self.node)) return;
 			if (self.autoToggle && self.autoToggle.checked)
 				return self.refreshLogs();
 		}, 5);
