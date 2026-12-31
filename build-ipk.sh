@@ -82,10 +82,13 @@ pack_ipk() {
 # 1. English base package: luci-app-trackferry
 # ---------------------------------------------------------------------------
 MAIN_DATA="$TMP/main-data"
-mkdir -p "$MAIN_DATA/www" "$MAIN_DATA/usr/lib/lua/luci"
+mkdir -p "$MAIN_DATA/www"
 cp -pR "$BASE/root/." "$MAIN_DATA/"
 cp -pR "$BASE/htdocs/." "$MAIN_DATA/www/"
-cp -pR "$BASE/luasrc/." "$MAIN_DATA/usr/lib/lua/luci/"
+if [ -d "$BASE/luasrc" ]; then
+	mkdir -p "$MAIN_DATA/usr/lib/lua/luci"
+	cp -pR "$BASE/luasrc/." "$MAIN_DATA/usr/lib/lua/luci/"
+fi
 pack_ipk "$BASE/luci-app-trackferry_${VER}_all.ipk" \
 	"$BASE/control/control" "$MAIN_DATA"
 
