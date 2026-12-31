@@ -12,6 +12,10 @@ PROC="${TRACKFERRY_PROC:-/proc}"
 STOPPING=0
 CHILD=""
 ADOPT_PID=""
+LOG_FILE="$RUN_DIR/console.log"
+CONSOLE_MAX_LINES=1200
+CONSOLE_KEEP_LINES=600
+CONSOLE_GUARD_PID=""
 
 mkdir -p "$RUN_DIR" 2>/dev/null || true
 
@@ -41,8 +45,43 @@ log_msg() {
 	fi
 }
 
+# console.log 是官方二进制 stdout/stderr 的长期 O_APPEND 重定向目标：
+# 不能用 mv 替换（二进制会继续写已 unlink 的旧 inode，日志全部丢失），
+# 必须把尾部内容原位写回同一 inode（cat tmp > console.log）来截断。
+console_rotate() {
+	[ -f "$LOG_FILE" ] || return 0
+	local n
+	n=$(wc -l < "$LOG_FILE" 2>/dev/null || echo 0)
+	[ "${n:-0}" -gt "$CONSOLE_MAX_LINES" ] || return 0
+	tail -n "$CONSOLE_KEEP_LINES" "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null || return 0
+	cat "$LOG_FILE.tmp" > "$LOG_FILE" 2>/dev/null || true
+	rm -f "$LOG_FILE.tmp"
+}
+
+# 二进制持续运行期间也要轮转 console.log（此前只在重启前裁剪，长跑时会无限增长占满 /tmp）
+start_console_guard() {
+	[ -n "$CONSOLE_GUARD_PID" ] && return 0
+	(
+		while [ -f "$RUN_DIR/pid_binary" ]; do
+			sleep 3 &
+			wait $! 2>/dev/null
+			[ -f "$RUN_DIR/pid_binary" ] || break
+			console_rotate
+		done
+	) &
+	CONSOLE_GUARD_PID=$!
+}
+
+stop_console_guard() {
+	[ -n "$CONSOLE_GUARD_PID" ] || return 0
+	kill "$CONSOLE_GUARD_PID" 2>/dev/null || true
+	wait "$CONSOLE_GUARD_PID" 2>/dev/null || true
+	CONSOLE_GUARD_PID=""
+}
+
 cleanup() {
 	STOPPING=1
+	stop_console_guard
 	echo stopped > "$RUN_DIR/state"
 	local p="$CHILD"
 	[ -z "$p" ] && p="$ADOPT_PID"
@@ -160,7 +199,9 @@ adopt_running() {
 	fi
 	echo running > "$RUN_DIR/state"
 	log_msg "守护进程接管已存在的 TrackFerry 实例 PID=$ap"
+	start_console_guard
 	while [ "$STOPPING" -eq 0 ] && alive_pid "$ap"; do sleep 5; done
+	stop_console_guard
 	ADOPT_PID=""
 	[ "$STOPPING" -ne 0 ] && return 1
 	rm -f "$RUN_DIR/pid_binary"
@@ -298,10 +339,7 @@ while [ "$STOPPING" -eq 0 ]; do
 		continue
 	fi
 	mkdir -p "$DDIR" 2>/dev/null || true
-	LOG_FILE="$RUN_DIR/console.log"
-	if [ -f "$LOG_FILE" ] && [ "$(wc -l < "$LOG_FILE")" -gt 1200 ]; then
-		tail -n 600 "$LOG_FILE" > "$LOG_FILE.tmp" 2>/dev/null && mv -f "$LOG_FILE.tmp" "$LOG_FILE"
-	fi
+	console_rotate
 
 	export TRACKFERRY_CONFIG="$CF"
 	TZ="$(uci -q get system.@system[0].timezone 2>/dev/null || true)"
@@ -312,10 +350,12 @@ while [ "$STOPPING" -eq 0 ]; do
 	echo "$(date +%s)" > "$RUN_DIR/start_ts"
 	echo running > "$RUN_DIR/state"
 	log_msg "TrackFerry 已启动 PID=$CHILD 配置=$CF 数据=$DDIR"
+	start_console_guard
 
 	wait "$CHILD"
 	RC=$?
 	CHILD=""
+	stop_console_guard
 	rm -f "$RUN_DIR/pid_binary"
 	[ "$STOPPING" -ne 0 ] && break
 
