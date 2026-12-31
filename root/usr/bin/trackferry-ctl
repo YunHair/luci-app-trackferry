@@ -667,93 +667,145 @@ fit_jsonl() {
 	}' "$1" 2>/dev/null
 }
 
-# 程序运行日志：合并 官方二进制内部结构化日志(events.jsonl) + 程序控制台输出(console.log)
-# + LuCI 操作日志(control.jsonl) + 守护进程事件(events.log) + 下载/更新日志(update.log)，
-# 统一输出 JSONL（time/level/topic/message），按时间排序取最近 N 条；
-# 同时返回 events_file / console_file 便于界面显示日志来源。
+# 程序运行日志：按来源分别读取（来源单选，只读该来源文件），或按加权配额合并（all）。
+# 来源：runtime 程序内部日志 events.jsonl(及控制台 console.log) / service 守护进程事件 events.log /
+#       control LuCI 操作 control.jsonl / update 下载更新 update.log / all 合并视图。
+# 输出 JSONL（time/level/topic/message），同时返回各来源文件路径供界面显示。
 # 输出受 rpcd file.exec 缓冲上限约束（RPC_FILE_MAX_SIZE = 262144 字节），超出会导致整条命令失败，
-# 因此这里预留头部与转义开销，把日志体裁剪到 LOG_BUDGET 字节以内，并返回 truncated 标记。
+# 因此把转义后的日志体裁剪到 LOG_BUDGET 字节以内，并返回 truncated 标记。
 do_logs() {
-	local lines="${1:-500}" ddir cdir base ebase="" src="" tmp="$RUN_DIR/.logs.$$" content fts
-	local yddir cons="$RUN_DIR/console.log" ef="" cincl=false trunc=false budget="${TRACKFERRY_LOG_BUDGET:-163840}"
+	local lines="${1:-500}" want="${2:-all}" ddir cdir base ebase="" ef="" cincl=false trunc=false
+	local yddir cons="$RUN_DIR/console.log" content fts
+	local budget="${TRACKFERRY_LOG_BUDGET:-163840}"
+	local sd="$RUN_DIR/.logsrc.$$" s
+	local sf="$RUN_DIR/events.log" cf="$RUN_DIR/control.jsonl" uf="$RUN_DIR/update.log"
+	local take_console=false
 	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=500
 	[ "$budget" -gt 0 ] 2>/dev/null || budget=163840
+	case "$want" in runtime|service|control|update|all) ;; *) want=all ;; esac
 	ddir=$(data_dir)
 	cdir=$(cache_dir)
 	yddir=$(binary_data_dir)
-	: > "$tmp" 2>/dev/null || { printf '{"format":"text","events_file":"","console_file":"","log":""}\n'; return 0; }
+	rm -rf "$sd" 2>/dev/null
+	mkdir -p "$sd" 2>/dev/null || { printf '{"format":"text","source":"%s","events_file":"","console_file":"","service_file":"","control_file":"","update_file":"","truncated":false,"log":""}\n' "$want"; return 0; }
 	for base in $(find_events_dirs "$ddir" "$yddir" "$cdir"); do
-		ebase="$base"; break
+		ebase="$base"
+		break
 	done
-	if [ -n "$ebase" ]; then
-		src="jsonl"
-		ef="$ebase/events.jsonl"
-		{
-			[ -s "$ebase/events.jsonl.1" ] && cat "$ebase/events.jsonl.1" 2>/dev/null
-			[ -s "$ebase/events.jsonl" ] && cat "$ebase/events.jsonl" 2>/dev/null
-		} >> "$tmp"
-	fi
-	if [ -s "$RUN_DIR/control.jsonl" ]; then
-		src="jsonl"
-		cat "$RUN_DIR/control.jsonl" >> "$tmp" 2>/dev/null
-	fi
-	if [ -s "$RUN_DIR/events.log" ]; then
-		src="jsonl"
-		events_to_jsonl "$RUN_DIR/events.log" >> "$tmp"
-	fi
-	if [ -s "$RUN_DIR/update.log" ]; then
-		src="jsonl"
-		update_to_jsonl "$RUN_DIR/update.log" >> "$tmp"
-	fi
-	# 程序输出：没有内部结构化日志时必然纳入；有 events.jsonl 但它明显滞后而 console.log 仍在增长时也纳入
+	[ -n "$ebase" ] && ef="$ebase/events.jsonl"
+	# 程序控制台输出：没有内部结构化日志时必然纳入；有 events.jsonl 但它明显滞后而 console.log 仍在增长时也纳入
 	if [ -s "$cons" ]; then
 		if [ -z "$ebase" ] || newer_than "$cons" "$ebase/events.jsonl"; then
-			src="jsonl"
-			cincl=true
-			fts=$(stat -c %Y "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
-			if [ -z "$fts" ]; then
-				fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
-			fi
-			console_to_jsonl "$cons" "$fts" >> "$tmp"
+			take_console=true
 		fi
 	fi
-	if [ -z "$src" ]; then
-		content=$(tail -n "$lines" "$cons" 2>/dev/null | tail -c 65536)
-		rm -f "$tmp"
-		printf '{"format":"text","events_file":"%s","console_file":"%s","truncated":false,"log":"' \
-			"$(json_escape "$ef")" "$(json_escape "$cons")"
-		printf '%s' "$content" | json_stream
+	if [ "$want" = "all" ]; then
+		# 合并视图：四类来源 + 控制台各自转成 JSONL 后按时间排序取最近 lines 条
+		{
+			if [ -n "$ebase" ]; then
+				[ -s "$ebase/events.jsonl.1" ] && cat "$ebase/events.jsonl.1" 2>/dev/null
+				[ -s "$ebase/events.jsonl" ] && cat "$ebase/events.jsonl" 2>/dev/null
+			fi
+			[ -s "$cf" ] && cat "$cf" 2>/dev/null
+			[ -s "$sf" ] && events_to_jsonl "$sf"
+			[ -s "$uf" ] && update_to_jsonl "$uf"
+			if [ "$take_console" = true ]; then
+				cincl=true
+				fts=$(stat -c %Y "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
+				[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
+				console_to_jsonl "$cons" "$fts"
+			fi
+		} > "$sd/raw" 2>/dev/null
+		if [ -s "$sd/raw" ]; then
+			content=$(
+				LC_ALL=C awk '
+				# 宽松提取 JSON 行的 time 值，统一为 YYYY-MM-DD HH:MM:SS 作为排序键
+				function tkey(line,   p, v, i, c, e, j, r) {
+					p = index(line, "\"time\"")
+					if (p <= 0) return "0000-00-00 00:00:00"
+					v = substr(line, p + 6)
+					i = 1
+					while (i <= length(v)) {
+						c = substr(v, i, 1)
+						if (c == " " || c == ":" || c == "\"" || c == "\t") i++
+						else break
+					}
+					v = substr(v, i)
+					e = index(v, "\"")
+					if (e > 0) v = substr(v, 1, e - 1)
+					for (j = 1; j <= 4; j++) {
+						c = substr(v, j, 1)
+						if (c < "0" || c > "9") return "0000-00-00 00:00:00"
+					}
+					if (length(v) < 19) return "0000-00-00 00:00:00"
+					v = substr(v, 1, 19)
+					r = ""
+					for (j = 1; j <= 19; j++) {
+						c = substr(v, j, 1)
+						if (c == "T") c = " "
+						r = r c
+					}
+					return r
+				}
+				{ print tkey($0) "\t" $0 }' "$sd/raw" | LC_ALL=C sort -s | cut -f2- | tail -n "$lines"
+			)
+		fi
+	else
+		# 单来源：只读该来源文件，不做跨来源合并
+		case "$want" in
+		runtime)
+			if [ -n "$ebase" ]; then
+				{
+					[ -s "$ebase/events.jsonl.1" ] && cat "$ebase/events.jsonl.1" 2>/dev/null
+					[ -s "$ebase/events.jsonl" ] && cat "$ebase/events.jsonl" 2>/dev/null
+				} > "$sd/out"
+			fi
+			if [ "$take_console" = true ]; then
+				cincl=true
+				fts=$(stat -c %Y "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
+				[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
+				console_to_jsonl "$cons" "$fts" >> "$sd/out"
+			fi
+			;;
+		service)
+			[ -s "$sf" ] && events_to_jsonl "$sf" > "$sd/out"
+			;;
+		control)
+			[ -s "$cf" ] && cat "$cf" > "$sd/out" 2>/dev/null
+			;;
+		update)
+			[ -s "$uf" ] && update_to_jsonl "$uf" > "$sd/out"
+			;;
+		esac
+		if [ -s "$sd/out" ]; then
+			content=$(tail -n "$lines" "$sd/out")
+		else
+			content=""
+		fi
+	fi
+	rm -rf "$sd"
+	if [ "$want" = "all" ] && [ -z "$content" ]; then
+		# 没有任何结构化/控制台日志：回退原始控制台文本（兼容空日志场景）
+		local rawc
+		rawc=$(tail -n "$lines" "$cons" 2>/dev/null | tail -c 65536)
+		printf '{"format":"text","source":"all","events_file":"%s","console_file":"%s","service_file":"%s","control_file":"%s","update_file":"%s","console_included":false,"truncated":false,"log":"' \
+			"$(json_escape "$ef")" "$(json_escape "$cons")" "$(json_escape "$sf")" "$(json_escape "$cf")" "$(json_escape "$uf")"
+		printf '%s' "$rawc" | json_stream
 		printf '"}\n'
 		return 0
 	fi
-	content=$(
-		LC_ALL=C awk '
-		{
-			t = "0000-00-00 00:00:00"
-			if (match($0, /"time"[ \t]*:[ \t]*"[0-9T:.+-]+"/)) {
-				s = substr($0, RSTART, RLENGTH)
-				sub(/^"time"[ \t]*:[ \t]*"/, "", s)
-				sub(/".*$/, "", s)
-				if (length(s) >= 19) {
-					t = substr(s, 1, 19)
-					gsub(/T/, " ", t)
-				}
-			}
-			print t "\t" $0
-		}' "$tmp" | LC_ALL=C sort | cut -f2- | tail -n "$lines"
-	)
 	local trimmed alln keptn
-	printf '%s\n' "$content" > "$tmp" 2>/dev/null
-	alln=$(wc -l < "$tmp" 2>/dev/null || echo 0)
-	trimmed=$(fit_jsonl "$tmp" "$budget")
+	printf '%s\n' "$content" > "$sd.tmp" 2>/dev/null
+	alln=$(wc -l < "$sd.tmp" 2>/dev/null || echo 0)
+	trimmed=$(fit_jsonl "$sd.tmp" "$budget")
 	keptn=$(printf '%s\n' "$trimmed" | wc -l 2>/dev/null || echo 0)
 	if [ "$keptn" -lt "$alln" ] 2>/dev/null; then
 		trunc=true
 		content=$(printf '%s\n' "$trimmed")
 	fi
-	rm -f "$tmp"
-	printf '{"format":"jsonl","events_file":"%s","console_file":"%s","console_included":%s,"truncated":%s,"log":"' \
-		"$(json_escape "$ef")" "$(json_escape "$cons")" "$cincl" "$trunc"
+	rm -f "$sd.tmp"
+	printf '{"format":"jsonl","source":"%s","events_file":"%s","console_file":"%s","service_file":"%s","control_file":"%s","update_file":"%s","console_included":%s,"truncated":%s,"log":"' \
+		"$want" "$(json_escape "$ef")" "$(json_escape "$cons")" "$(json_escape "$sf")" "$(json_escape "$cf")" "$(json_escape "$uf")" "$cincl" "$trunc"
 	printf '%s' "$content" | json_stream
 	printf '"}\n'
 }
@@ -988,7 +1040,7 @@ case "$1" in
 	ports)      do_ports ;;
 	ports-open) do_ports_action open ;;
 	ports-close) do_ports_action close ;;
-	logs)       do_logs "$2" ;;
+	logs)       do_logs "$2" "$3" ;;
 	update-logs) do_update_logs "$2" ;;
 	clear-logs) do_clear_logs ;;
 	start|stop|restart|enable|disable|apply|reset-crash) do_control "$1" ;;

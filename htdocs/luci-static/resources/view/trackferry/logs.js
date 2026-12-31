@@ -17,14 +17,15 @@ return view.extend({
 			E('option', { 'value': '2000' }, ['2000'])
 		]);
 
+		// 来源默认只看程序运行日志；各来源分别向后端读取，避免大量服务事件挤掉运行日志
 		var srcSelect = E('select', { 'class': 'cbi-input-select', 'id': 'tf-log-src' }, [
-			E('option', { 'value': '' }, [_('All sources')]),
-			E('option', { 'value': 'runtime' }, [_('Runtime')]),
+			E('option', { 'value': 'runtime', 'selected': 'selected' }, [_('Runtime')]),
 			E('option', { 'value': 'service' }, [_('Service events')]),
 			E('option', { 'value': 'control' }, [_('LuCI actions')]),
-			E('option', { 'value': 'update' }, [_('Update & download')])
+			E('option', { 'value': 'update' }, [_('Update & download')]),
+			E('option', { 'value': '' }, [_('All sources')])
 		]);
-		srcSelect.addEventListener('change', function() { self.renderLog(); });
+		srcSelect.addEventListener('change', function() { self.refreshLogs(); });
 
 		var levelSelect = E('select', { 'class': 'cbi-input-select', 'id': 'tf-log-level' }, [
 			E('option', { 'value': '' }, [_('All levels')]),
@@ -52,7 +53,7 @@ return view.extend({
 		var body = E('div', { 'class': 'tf-wrap' }, [
 			tf.hero(
 				_('TrackFerry · Runtime Logs'),
-				_('All TrackFerry logs: service runtime, daemon events, LuCI control actions and download/update records.'),
+				_('TrackFerry logs are loaded one source at a time: program runtime log, daemon events, LuCI actions and download/update records.'),
 				'LOG'
 			),
 
@@ -85,7 +86,7 @@ return view.extend({
 				E('div', { 'class': 'tf-note', 'id': 'tf-log-stat', 'style': 'margin:6px 0 0' }, ['-']),
 				E('div', { 'class': 'tf-note', 'id': 'tf-log-srcinfo', 'style': 'margin:2px 0 0' }, ['']),
 				E('p', { 'class': 'tf-note' }, [
-					_('Unified TrackFerry logs: service runtime output, daemon events, LuCI control actions and download/update records; filter by source, level or keyword.')
+					_('Pick one source to load only its log (keeps the page light); “All sources” merges them by time. Filter by level or keyword within the loaded source.')
 				])
 			])
 		]);
@@ -113,8 +114,9 @@ return view.extend({
 		if (self._refreshing) return Promise.resolve();
 		self._refreshing = true;
 		var lines = (self.linesSelect && self.linesSelect.value) || '500';
+		var srcSel = (self.srcSelect && self.srcSelect.value) || '';
 		return Promise.all([
-			tf.callCtl(['logs', lines]),
+			tf.callCtl(['logs', lines, srcSel || 'all']),
 			tf.callCtl(['status']).catch(function() { return null; })
 		]).then(function(r) {
 			var res = r[0];
@@ -123,8 +125,12 @@ return view.extend({
 			self.meta = {
 				events_file: res.events_file || '',
 				console_file: res.console_file || '',
+				service_file: res.service_file || '',
+				control_file: res.control_file || '',
+				update_file: res.update_file || '',
 				console_included: !!res.console_included,
-				truncated: !!res.truncated
+				truncated: !!res.truncated,
+				source: res.source || srcSel || 'all'
 			};
 			var raw = res.log || '';
 			var rows = raw.split('\n');
@@ -206,12 +212,16 @@ return view.extend({
 			var k = this.srcOf(entries[i]);
 			c[k] = (c[k] || 0) + 1;
 		}
-		el.textContent = _('Total %d').replace('%d', entries.length) +
-			(shown !== entries.length ? ' · ' + _('Showing %d').replace('%d', shown) : '') +
-			' · ' + _('Runtime') + ' ' + c.runtime +
-			' · ' + _('Service events') + ' ' + c.service +
-			' · ' + _('LuCI actions') + ' ' + c.control +
-			' · ' + _('Update & download') + ' ' + c.update;
+		var txt = _('Total %d').replace('%d', entries.length) +
+			(shown !== entries.length ? ' · ' + _('Showing %d').replace('%d', shown) : '');
+		// 合并视图才显示各来源条数；单选来源时只显示该来源的条数
+		if (!((this.srcSelect && this.srcSelect.value) || '')) {
+			txt += ' · ' + _('Runtime') + ' ' + c.runtime +
+				' · ' + _('Service events') + ' ' + c.service +
+				' · ' + _('LuCI actions') + ' ' + c.control +
+				' · ' + _('Update & download') + ' ' + c.update;
+		}
+		el.textContent = txt;
 	},
 
 	// 日志来源信息：告诉用户在读哪个文件，便于确认程序内部日志是否已接入
@@ -221,13 +231,22 @@ return view.extend({
 		var el = n.querySelector('#tf-log-srcinfo');
 		if (!el) return;
 		var m = this.meta || {};
+		var src = m.source || '';
 		var parts = [];
-		if (m.events_file)
-			parts.push(_('Program log: ') + m.events_file);
-		else
-			parts.push(_('events.jsonl not found; showing program console output only.'));
-		if (m.console_included && m.console_file)
-			parts.push(_('Console output: ') + m.console_file);
+		if (src === 'service') {
+			if (m.service_file) parts.push(_('Daemon events: ') + m.service_file);
+		} else if (src === 'control') {
+			if (m.control_file) parts.push(_('LuCI actions log: ') + m.control_file);
+		} else if (src === 'update') {
+			if (m.update_file) parts.push(_('Update log: ') + m.update_file);
+		} else {
+			if (m.events_file)
+				parts.push(_('Program log: ') + m.events_file);
+			else
+				parts.push(_('events.jsonl not found; showing program console output only.'));
+			if (m.console_included && m.console_file)
+				parts.push(_('Console output: ') + m.console_file);
+		}
 		if (m.truncated)
 			parts.push(_('Log is large; only the latest entries are shown.'));
 		el.textContent = parts.join('  ·  ');
