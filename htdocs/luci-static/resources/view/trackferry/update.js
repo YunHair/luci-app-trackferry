@@ -198,7 +198,7 @@ return view.extend({
 		for (var j = 0; j < list.length; j++) {
 			if (list[j].tag === cur) { self.relSelect.value = cur; break; }
 		}
-		self.setRelHint(_('Fetched %d releases').format(list.length));
+		self.setRelHint(_('Fetched %d releases').replace('%d', list.length));
 	},
 
 	// 轮询后台拉取结果：只读本地缓存文件（cat），非常轻量，不会阻塞 rpcd

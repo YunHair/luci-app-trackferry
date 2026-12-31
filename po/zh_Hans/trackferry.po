@@ -1,6 +1,6 @@
 msgid ""
 msgstr ""
-"Project-Id-Version: luci-app-trackferry 1.4.5\n"
+"Project-Id-Version: luci-app-trackferry 1.4.6\n"
 "Report-Msgid-Bugs-To: \n"
 "MIME-Version: 1.0\n"
 "Content-Type: text/plain; charset=UTF-8\n"
@@ -247,6 +247,9 @@ msgstr "显示行数"
 
 msgid "Loading…"
 msgstr "加载中…"
+
+msgid "Log is large; only the latest entries are shown."
+msgstr "日志较多，仅显示最近的部分。"
 
 msgid "Login session expired. Please refresh the page and log in again."
 msgstr "登录状态已过期，请刷新页面重新登录。"

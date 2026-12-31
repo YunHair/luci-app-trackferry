@@ -482,10 +482,21 @@ update_to_jsonl() {
 # 取得程序实际使用的数据目录：优先读取运行中进程的环境变量 TRACKFERRY_CONFIG 指向的 config.yaml，
 # 取其中的 data_dir；读不到时退回当前生成的 config.yaml。用于定位程序内部日志 events.jsonl。
 binary_data_dir() {
-	local pid cf d=""
+	local pid cf d="" e p
 	pid=$(cat "$RUN_DIR/pid_binary" 2>/dev/null)
 	if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
 		cf=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | awk -F= '$1 == "TRACKFERRY_CONFIG" { print $2; exit }')
+	fi
+	# pid 文件缺失或过期（例如由其它方式启动）：扫描 /proc 中名为 trackferry 的进程的 TRACKFERRY_CONFIG
+	if [ -z "$cf" ]; then
+		for e in /proc/[0-9]*/environ; do
+			p="${e%/environ}"
+			[ -r "$e" ] || continue
+			tr '\0' ' ' < "$p/cmdline" 2>/dev/null | grep -q 'trackferry' || continue
+			cf=$(tr '\0' '\n' < "$e" 2>/dev/null | awk -F= '$1 == "TRACKFERRY_CONFIG" { print $2; exit }')
+			[ -n "$cf" ] && break
+			cf=""
+		done
 	fi
 	[ -n "$cf" ] || cf=$(config_file)
 	if [ -r "$cf" ]; then
@@ -561,21 +572,61 @@ newer_than() {
 	[ "$a" -gt "$((b + 60))" ] 2>/dev/null
 }
 
-# 发现程序内部结构化日志 events.jsonl 所在目录（支持多个）：优先程序实际 data_dir 与 UCI data_dir，
-# 其次 logs/log/data 子目录、缓存与运行目录、上级目录；仍找不到时在常见目录内有限深度搜索（取最近修改）。
+# 列出存放数据的存储挂载点（SD 卡 / U 盘 / 数据盘等），排除虚拟文件系统
+storage_roots() {
+	local mp fstype mf="${TRACKFERRY_MOUNTS:-/proc/mounts}"
+	[ -r "$mf" ] || return 0
+	while read -r dev mp fstype _; do
+		[ -n "$mp" ] || continue
+		# 仅取真实块设备挂载（/dev/...），排除 MSYS/容器等非设备项
+		case "$dev" in /dev/*) ;; *) continue ;; esac
+		case "$mp" in /proc*|/sys*|/dev*|/tmp*|/run*|/var*|/overlay|/rom|/) continue ;; esac
+		case "$fstype" in
+			proc|sysfs|tmpfs|devtmpfs|devpts|debugfs|tracefs|securityfs|pstore|cgroup*|mqueue|hugetlbfs|configfs|overlay|squashfs|rootfs|nsfs|bpf|autofs) continue ;;
+		esac
+		printf '%s\n' "$mp"
+	done < "$mf"
+}
+
+# 发现程序内部结构化日志 events.jsonl 所在目录（支持多个输出）：
+# 1) 程序实际 data_dir（运行中进程的 TRACKFERRY_CONFIG 指向的 config.yaml）、UCI data_dir 及其 logs/log/data 子目录、
+#    缓存/运行目录、上级目录；
+# 2) 各存储挂载点（SD 卡 / U 盘 / 数据盘，来自 /proc/mounts）下的常见部署形态：
+#    <mp>/soft/trackferry/data、<mp>/*/soft/trackferry/data、<mp>/trackferry/data 等多层变体；
+# 3) 仍未找到时，在常见目录与挂载点内有限深度搜索（取最近修改的那个）。
 find_events_dirs() {
-	local ddir="$1" yddir="$2" cdir="$3" base f t best best_t
+	local ddir="$1" yddir="$2" cdir="$3" base f flist t best="" best_t=0 r roots found=0
 	for base in "$yddir" "$ddir" "$yddir/logs" "$ddir/logs" "$yddir/log" "$ddir/log" \
 		"$yddir/data" "$ddir/data" "$cdir" "$RUN_DIR" "$(dirname "$ddir")" "$(dirname "$yddir")"; do
 		[ -n "$base" ] || continue
 		case "$base" in .|/|"") continue ;; esac
 		if [ -s "$base/events.jsonl" ] || [ -s "$base/events.jsonl.1" ]; then
 			printf '%s\n' "$base"
+			found=1
 		fi
 	done
-	for base in "$yddir" "$ddir" "$(config_dir)" "$cdir" "$RUN_DIR" /etc/trackferry /tmp /var/log /var/run /opt /root; do
+	roots=$(storage_roots)
+	for r in $roots /mnt /sdcard /media /usb /opt /root; do
+		[ -n "$r" ] && [ -d "$r" ] || continue
+		for base in "$r/soft/trackferry/data" "$r"/*/soft/trackferry/data "$r"/*/*/soft/trackferry/data \
+			"$r"/*/*/*/soft/trackferry/data \
+			"$r/trackferry/data" "$r"/*/trackferry/data "$r"/*/*/trackferry/data "$r"/*/*/*/trackferry/data \
+			"$r/soft/trackferry" "$r"/*/soft/trackferry "$r"/*/*/soft/trackferry \
+			"$r/trackferry" "$r"/*/trackferry "$r"/*/*/trackferry "$r/data"; do
+			[ -s "$base/events.jsonl" ] || continue
+			printf '%s\n' "$base"
+			found=1
+		done
+	done
+	[ "$found" = 1 ] && return 0
+	for base in "$yddir" "$ddir" "$(config_dir)" "$cdir" "$RUN_DIR" /etc/trackferry /tmp /var/log /var/run /opt /root $roots /mnt /sdcard /media; do
 		[ -n "$base" ] && [ -d "$base" ] || continue
-		for f in $(find "$base" -maxdepth 4 -type f -name 'events.jsonl' 2>/dev/null | head -n 30); do
+		if command -v timeout >/dev/null 2>&1; then
+			flist=$(timeout 5 find "$base" -maxdepth 5 -type f -name 'events.jsonl' 2>/dev/null | head -n 30)
+		else
+			flist=$(find "$base" -maxdepth 5 -type f -name 'events.jsonl' 2>/dev/null | head -n 30)
+		fi
+		for f in $flist; do
 			[ -s "$f" ] || continue
 			[ "$(dirname "$f")" = "$base" ] && continue
 			t=$(stat -c %Y "$f" 2>/dev/null || echo 0)
@@ -588,14 +639,45 @@ find_events_dirs() {
 	return 0
 }
 
+# 从日志文件 $1 中截取末尾若干行，使转义后（json_stream）的总字节数不超过 $2，
+# 防止超过 rpcd file.exec 的输出缓冲上限（RPC_FILE_MAX_SIZE = 262144 字节）导致整条命令失败。
+# 输出：保留的行（调用方比较行数变化判断是否发生裁剪）。
+fit_jsonl() {
+	LC_ALL=C awk -v max="$2" '
+	function esc_len(s,   i, c, n) {
+		n = length(s)
+		for (i = 1; i <= length(s); i++) {
+			c = substr(s, i, 1)
+			if (c == "\\" || c == "\"" || c == "\t" || c == "\r") n++
+		}
+		return n
+	}
+	{
+		line[NR] = $0
+		len[NR] = esc_len($0) + 1
+	}
+	END {
+		total = 0; start = NR + 1
+		for (i = NR; i >= 1; i--) {
+			if (total + len[i] > max && i < NR) break
+			total += len[i]
+			start = i
+		}
+		for (i = start; i <= NR; i++) print line[i]
+	}' "$1" 2>/dev/null
+}
+
 # 程序运行日志：合并 官方二进制内部结构化日志(events.jsonl) + 程序控制台输出(console.log)
 # + LuCI 操作日志(control.jsonl) + 守护进程事件(events.log) + 下载/更新日志(update.log)，
 # 统一输出 JSONL（time/level/topic/message），按时间排序取最近 N 条；
 # 同时返回 events_file / console_file 便于界面显示日志来源。
+# 输出受 rpcd file.exec 缓冲上限约束（RPC_FILE_MAX_SIZE = 262144 字节），超出会导致整条命令失败，
+# 因此这里预留头部与转义开销，把日志体裁剪到 LOG_BUDGET 字节以内，并返回 truncated 标记。
 do_logs() {
 	local lines="${1:-500}" ddir cdir base ebase="" src="" tmp="$RUN_DIR/.logs.$$" content fts
-	local yddir cons="$RUN_DIR/console.log" ef="" cincl=false f best t best_t=0
+	local yddir cons="$RUN_DIR/console.log" ef="" cincl=false trunc=false budget="${TRACKFERRY_LOG_BUDGET:-163840}"
 	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=500
+	[ "$budget" -gt 0 ] 2>/dev/null || budget=163840
 	ddir=$(data_dir)
 	cdir=$(cache_dir)
 	yddir=$(binary_data_dir)
@@ -636,9 +718,9 @@ do_logs() {
 		fi
 	fi
 	if [ -z "$src" ]; then
-		content=$(tail -n "$lines" "$cons" 2>/dev/null)
+		content=$(tail -n "$lines" "$cons" 2>/dev/null | tail -c 65536)
 		rm -f "$tmp"
-		printf '{"format":"text","events_file":"%s","console_file":"%s","log":"' \
+		printf '{"format":"text","events_file":"%s","console_file":"%s","truncated":false,"log":"' \
 			"$(json_escape "$ef")" "$(json_escape "$cons")"
 		printf '%s' "$content" | json_stream
 		printf '"}\n'
@@ -648,17 +730,30 @@ do_logs() {
 		LC_ALL=C awk '
 		{
 			t = "0000-00-00 00:00:00"
-			if (match($0, /"time":"[0-9T:+-]+"/)) {
-				t = substr($0, RSTART + 8, RLENGTH - 9)
-				gsub(/T/, " ", t)
-				t = substr(t, 1, 19)
+			if (match($0, /"time"[ \t]*:[ \t]*"[0-9T:.+-]+"/)) {
+				s = substr($0, RSTART, RLENGTH)
+				sub(/^"time"[ \t]*:[ \t]*"/, "", s)
+				sub(/".*$/, "", s)
+				if (length(s) >= 19) {
+					t = substr(s, 1, 19)
+					gsub(/T/, " ", t)
+				}
 			}
 			print t "\t" $0
 		}' "$tmp" | LC_ALL=C sort | cut -f2- | tail -n "$lines"
 	)
+	local trimmed alln keptn
+	printf '%s\n' "$content" > "$tmp" 2>/dev/null
+	alln=$(wc -l < "$tmp" 2>/dev/null || echo 0)
+	trimmed=$(fit_jsonl "$tmp" "$budget")
+	keptn=$(printf '%s\n' "$trimmed" | wc -l 2>/dev/null || echo 0)
+	if [ "$keptn" -lt "$alln" ] 2>/dev/null; then
+		trunc=true
+		content=$(printf '%s\n' "$trimmed")
+	fi
 	rm -f "$tmp"
-	printf '{"format":"jsonl","events_file":"%s","console_file":"%s","console_included":%s,"log":"' \
-		"$(json_escape "$ef")" "$(json_escape "$cons")" "$cincl"
+	printf '{"format":"jsonl","events_file":"%s","console_file":"%s","console_included":%s,"truncated":%s,"log":"' \
+		"$(json_escape "$ef")" "$(json_escape "$cons")" "$cincl" "$trunc"
 	printf '%s' "$content" | json_stream
 	printf '"}\n'
 }

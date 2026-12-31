@@ -123,7 +123,8 @@ return view.extend({
 			self.meta = {
 				events_file: res.events_file || '',
 				console_file: res.console_file || '',
-				console_included: !!res.console_included
+				console_included: !!res.console_included,
+				truncated: !!res.truncated
 			};
 			var raw = res.log || '';
 			var rows = raw.split('\n');
@@ -205,8 +206,8 @@ return view.extend({
 			var k = this.srcOf(entries[i]);
 			c[k] = (c[k] || 0) + 1;
 		}
-		el.textContent = _('Total %d').format(entries.length) +
-			(shown !== entries.length ? ' · ' + _('Showing %d').format(shown) : '') +
+		el.textContent = _('Total %d').replace('%d', entries.length) +
+			(shown !== entries.length ? ' · ' + _('Showing %d').replace('%d', shown) : '') +
 			' · ' + _('Runtime') + ' ' + c.runtime +
 			' · ' + _('Service events') + ' ' + c.service +
 			' · ' + _('LuCI actions') + ' ' + c.control +
@@ -227,6 +228,8 @@ return view.extend({
 			parts.push(_('events.jsonl not found; showing program console output only.'));
 		if (m.console_included && m.console_file)
 			parts.push(_('Console output: ') + m.console_file);
+		if (m.truncated)
+			parts.push(_('Log is large; only the latest entries are shown.'));
 		el.textContent = parts.join('  ·  ');
 	},
 
