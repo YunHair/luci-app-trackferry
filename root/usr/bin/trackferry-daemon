@@ -259,6 +259,13 @@ while [ "$STOPPING" -eq 0 ]; do
 	DDIR=$(uci_get main data_dir '/etc/trackferry/data')
 	CDIR=$(uci_get main config_dir '/etc/trackferry/conf')
 	CF="$CDIR/config.yaml"
+	# 与 trackferry-ctl prepare 的 chown 身份保持一致：官方程序以 root 启动后会立即
+	# 降权到 PUID:PGID（未设置时默认 10001:10001），读取 config.yaml、写数据目录都用该身份。
+	PUID=$(uci_get main puid '10001')
+	PGID=$(uci_get main pgid '10001')
+	case "$PUID" in ''|*[!0-9]*|0) PUID=10001 ;; esac
+	case "$PGID" in ''|*[!0-9]*|0) PGID=10001 ;; esac
+	export PUID PGID
 	THRESHOLD=$(uci_get guard crash_threshold '5')
 	WINDOW=$(uci_get guard crash_window '300')
 	DELAY=$(uci_get guard restart_delay '3')

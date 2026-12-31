@@ -28,6 +28,8 @@ if [ -s /etc/config/trackferry ]; then
 	}
 	migrate main enabled          '1'
 	migrate main binary_path      '/usr/bin/trackferry-bin'
+	migrate main puid             '10001'
+	migrate main pgid             '10001'
 	migrate main data_dir         '/etc/trackferry/data'
 	migrate main cache_dir        '/etc/trackferry/cache'
 	migrate main config_dir       '/etc/trackferry/conf'
