@@ -473,25 +473,142 @@ update_to_jsonl() {
 		msg = $0
 		sub(/^[^ ]+ [^ ]+ /, "", msg)
 		lv = "info"
-		if (msg ~ /失败|超时|无法获取|不匹配|不可执行|损坏|无法/) lv = "error"
-		else if (msg ~ /回退|取消|跳过|已是最新/) lv = "warn"
+		if (msg ~ /回退|取消|跳过|已是最新/) lv = "warn"
+		else if (msg ~ /失败|超时|无法获取|不匹配|不可执行|损坏|无法/) lv = "error"
 		printf "{\"time\":\"%s\",\"level\":\"%s\",\"topic\":\"更新\",\"message\":\"更新　%s\"}\n", ts, lv, esc(msg)
 	}' "$1" 2>/dev/null
 }
 
-# 程序运行日志：合并 官方二进制结构化日志(events.jsonl) + LuCI 操作日志(control.jsonl)
-# + 守护进程事件(events.log) + 下载/更新日志(update.log)，统一输出 JSONL（time/level/topic/message），
-# 按时间排序取最近 N 条；四者都不存在时回退 console.log 纯文本。
+# 取得程序实际使用的数据目录：优先读取运行中进程的环境变量 TRACKFERRY_CONFIG 指向的 config.yaml，
+# 取其中的 data_dir；读不到时退回当前生成的 config.yaml。用于定位程序内部日志 events.jsonl。
+binary_data_dir() {
+	local pid cf d=""
+	pid=$(cat "$RUN_DIR/pid_binary" 2>/dev/null)
+	if [ -n "$pid" ] && [ -r "/proc/$pid/environ" ]; then
+		cf=$(tr '\0' '\n' < "/proc/$pid/environ" 2>/dev/null | awk -F= '$1 == "TRACKFERRY_CONFIG" { print $2; exit }')
+	fi
+	[ -n "$cf" ] || cf=$(config_file)
+	if [ -r "$cf" ]; then
+		d=$(awk -F: '/^[[:space:]]*data_dir[[:space:]]*:/ {
+			v = $2
+			sub(/^[[:space:]]+/, "", v); sub(/[[:space:]]+$/, "", v)
+			gsub(/^["\047]|["\047]$/, "", v)
+			print v; exit
+		}' "$cf" 2>/dev/null)
+	fi
+	printf '%s' "$d"
+}
+
+# 程序控制台输出（console.log，官方二进制的 stdout/stderr）转为同格式 JSONL（topic=程序）。
+# 官方文本日志格式：`12-31 07:55:12  注意  播放　开始播放  key=value`
+# （Go slog 由 logx 输出：MM-DD HH:MM:SS + 两个空格 + 级别(调试/注意/错误/4空格) + 两个空格 + 主题　内容）。
+# 同时兼容 `YYYY-MM-DD HH:MM:SS`、`YYYY/MM/DD HH:MM:SS` 等行首/行内时间；无时间的行用 fallback_ts。
+console_to_jsonl() {
+	local f="$1" fts="$2"
+	[ -r "$f" ] || return 0
+	[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
+	awk -v fts="$fts" '
+	function esc(s) {
+		gsub(/\\/, "\\\\", s)
+		gsub(/"/, "\\\"", s)
+		gsub(/\r/, "", s)
+		gsub(/\t/, " ", s)
+		return s
+	}
+	{
+		line = $0
+		if (line == "") next
+		sub(/\r$/, "", line)
+		ts = fts
+		msg = line
+		lv = ""
+		# 官方 logx 文本格式：MM-DD HH:MM:SS<两空格>级别<两空格>内容
+		if (match(line, /^[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]  /)) {
+			yr = substr(fts, 1, 4)
+			if (yr !~ /^[0-9][0-9][0-9][0-9]$/) yr = "0000"
+			ts = yr "-" substr(line, 1, 2) "-" substr(line, 4, 2) "T" substr(line, 7, 8)
+			rest = substr(line, 17)
+			if (sub(/^错误[ \t]*/, "", rest)) lv = "error"
+			else if (sub(/^注意[ \t]*/, "", rest)) lv = "warn"
+			else if (sub(/^调试[ \t]*/, "", rest)) lv = "debug"
+			else { lv = "info"; sub(/^[ \t]+/, "", rest) }
+			msg = rest
+		} else if (match(line, /[0-9][0-9][0-9][0-9][-\/][0-9][0-9][-\/][0-9][0-9][T ][0-9][0-9]:[0-9][0-9]:[0-9][0-9]/)) {
+			ts = substr(line, RSTART, 19)
+			gsub(/\//, "-", ts)
+			gsub(/ /, "T", ts)
+			if (RSTART == 1) {
+				msg = substr(line, RLENGTH + 1)
+				sub(/^[ \t]+/, "", msg)
+			}
+		}
+		if (lv == "") {
+			lm = tolower(msg)
+			lv = "info"
+			if (lm ~ /error|fatal|panic/) lv = "error"
+			else if (lm ~ /warn|警告|重试/) lv = "warn"
+			else if (lm ~ /失败|异常/) lv = "error"
+		}
+		printf "{\"time\":\"%s\",\"level\":\"%s\",\"topic\":\"程序\",\"message\":\"程序　%s\"}\n", ts, lv, esc(msg)
+	}' "$f" 2>/dev/null
+}
+
+# 判断 $1 是否比 $2 新 60 秒以上（用于判断 console.log 仍在增长而结构化日志未更新）
+newer_than() {
+	local a b
+	a=$(stat -c %Y "$1" 2>/dev/null) || return 1
+	b=$(stat -c %Y "$2" 2>/dev/null) || return 1
+	[ "$a" -gt "$((b + 60))" ] 2>/dev/null
+}
+
+# 发现程序内部结构化日志 events.jsonl 所在目录（支持多个）：优先程序实际 data_dir 与 UCI data_dir，
+# 其次 logs/log/data 子目录、缓存与运行目录、上级目录；仍找不到时在常见目录内有限深度搜索（取最近修改）。
+find_events_dirs() {
+	local ddir="$1" yddir="$2" cdir="$3" base f t best best_t
+	for base in "$yddir" "$ddir" "$yddir/logs" "$ddir/logs" "$yddir/log" "$ddir/log" \
+		"$yddir/data" "$ddir/data" "$cdir" "$RUN_DIR" "$(dirname "$ddir")" "$(dirname "$yddir")"; do
+		[ -n "$base" ] || continue
+		case "$base" in .|/|"") continue ;; esac
+		if [ -s "$base/events.jsonl" ] || [ -s "$base/events.jsonl.1" ]; then
+			printf '%s\n' "$base"
+		fi
+	done
+	for base in "$yddir" "$ddir" "$(config_dir)" "$cdir" "$RUN_DIR" /etc/trackferry /tmp /var/log /var/run /opt /root; do
+		[ -n "$base" ] && [ -d "$base" ] || continue
+		for f in $(find "$base" -maxdepth 4 -type f -name 'events.jsonl' 2>/dev/null | head -n 30); do
+			[ -s "$f" ] || continue
+			[ "$(dirname "$f")" = "$base" ] && continue
+			t=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+			if [ -z "$best" ] || [ "$t" -gt "$best_t" ] 2>/dev/null; then
+				best="$f"; best_t="$t"
+			fi
+		done
+	done
+	[ -n "$best" ] && printf '%s\n' "$(dirname "$best")"
+	return 0
+}
+
+# 程序运行日志：合并 官方二进制内部结构化日志(events.jsonl) + 程序控制台输出(console.log)
+# + LuCI 操作日志(control.jsonl) + 守护进程事件(events.log) + 下载/更新日志(update.log)，
+# 统一输出 JSONL（time/level/topic/message），按时间排序取最近 N 条；
+# 同时返回 events_file / console_file 便于界面显示日志来源。
 do_logs() {
-	local lines="${1:-500}" ddir src="" tmp="$RUN_DIR/.logs.$$" content
+	local lines="${1:-500}" ddir cdir base ebase="" src="" tmp="$RUN_DIR/.logs.$$" content fts
+	local yddir cons="$RUN_DIR/console.log" ef="" cincl=false f best t best_t=0
 	[ -n "$lines" ] && [ "$lines" -gt 0 ] 2>/dev/null || lines=500
 	ddir=$(data_dir)
-	: > "$tmp" 2>/dev/null || { printf '{"format":"text","log":""}\n'; return 0; }
-	if [ -r "$ddir/events.jsonl" ] || [ -r "$ddir/events.jsonl.1" ]; then
+	cdir=$(cache_dir)
+	yddir=$(binary_data_dir)
+	: > "$tmp" 2>/dev/null || { printf '{"format":"text","events_file":"","console_file":"","log":""}\n'; return 0; }
+	for base in $(find_events_dirs "$ddir" "$yddir" "$cdir"); do
+		ebase="$base"; break
+	done
+	if [ -n "$ebase" ]; then
 		src="jsonl"
+		ef="$ebase/events.jsonl"
 		{
-			[ -r "$ddir/events.jsonl.1" ] && cat "$ddir/events.jsonl.1" 2>/dev/null
-			[ -r "$ddir/events.jsonl" ] && cat "$ddir/events.jsonl" 2>/dev/null
+			[ -s "$ebase/events.jsonl.1" ] && cat "$ebase/events.jsonl.1" 2>/dev/null
+			[ -s "$ebase/events.jsonl" ] && cat "$ebase/events.jsonl" 2>/dev/null
 		} >> "$tmp"
 	fi
 	if [ -s "$RUN_DIR/control.jsonl" ]; then
@@ -506,10 +623,23 @@ do_logs() {
 		src="jsonl"
 		update_to_jsonl "$RUN_DIR/update.log" >> "$tmp"
 	fi
+	# 程序输出：没有内部结构化日志时必然纳入；有 events.jsonl 但它明显滞后而 console.log 仍在增长时也纳入
+	if [ -s "$cons" ]; then
+		if [ -z "$ebase" ] || newer_than "$cons" "$ebase/events.jsonl"; then
+			src="jsonl"
+			cincl=true
+			fts=$(stat -c %Y "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
+			if [ -z "$fts" ]; then
+				fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
+			fi
+			console_to_jsonl "$cons" "$fts" >> "$tmp"
+		fi
+	fi
 	if [ -z "$src" ]; then
-		content=$(tail -n "$lines" "$RUN_DIR/console.log" 2>/dev/null)
+		content=$(tail -n "$lines" "$cons" 2>/dev/null)
 		rm -f "$tmp"
-		printf '{"format":"text","log":"'
+		printf '{"format":"text","events_file":"%s","console_file":"%s","log":"' \
+			"$(json_escape "$ef")" "$(json_escape "$cons")"
 		printf '%s' "$content" | json_stream
 		printf '"}\n'
 		return 0
@@ -527,7 +657,8 @@ do_logs() {
 		}' "$tmp" | LC_ALL=C sort | cut -f2- | tail -n "$lines"
 	)
 	rm -f "$tmp"
-	printf '{"format":"jsonl","log":"'
+	printf '{"format":"jsonl","events_file":"%s","console_file":"%s","console_included":%s,"log":"' \
+		"$(json_escape "$ef")" "$(json_escape "$cons")" "$cincl"
 	printf '%s' "$content" | json_stream
 	printf '"}\n'
 }
@@ -734,13 +865,18 @@ do_releases_refresh() {
 }
 
 do_clear_logs() {
-	local ddir; ddir=$(data_dir)
+	local ddir yddir cdir d f
+	ddir=$(data_dir); yddir=$(binary_data_dir); cdir=$(cache_dir)
 	: > "$RUN_DIR/console.log" 2>/dev/null || true
 	: > "$RUN_DIR/control.jsonl" 2>/dev/null || true
 	: > "$RUN_DIR/events.log" 2>/dev/null || true
 	: > "$RUN_DIR/update.log" 2>/dev/null || true
-	: > "$ddir/events.jsonl" 2>/dev/null || true
-	: > "$ddir/events.jsonl.1" 2>/dev/null || true
+	for d in $(find_events_dirs "$ddir" "$yddir" "$cdir") "$ddir" "$yddir" "$ddir/logs" "$yddir/logs"; do
+		[ -n "$d" ] && [ -d "$d" ] || continue
+		for f in "$d/events.jsonl" "$d/events.jsonl.1"; do
+			[ -f "$f" ] && : > "$f" 2>/dev/null
+		done
+	done
 	echo '{"ok":true,"msg":"运行日志已清空"}'
 }
 

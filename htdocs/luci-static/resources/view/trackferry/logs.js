@@ -82,6 +82,8 @@ return view.extend({
 					tf.btn(_('Clear Logs'), 'cbi-button-negative', ui.createHandlerFn(this, function() { return self.clearLogs(); }))
 				]),
 				E('pre', { 'class': 'tf-log', 'id': 'tf-logs' }, [_('Loading…')]),
+				E('div', { 'class': 'tf-note', 'id': 'tf-log-stat', 'style': 'margin:6px 0 0' }, ['-']),
+				E('div', { 'class': 'tf-note', 'id': 'tf-log-srcinfo', 'style': 'margin:2px 0 0' }, ['']),
 				E('p', { 'class': 'tf-note' }, [
 					_('Unified TrackFerry logs: service runtime output, daemon events, LuCI control actions and download/update records; filter by source, level or keyword.')
 				])
@@ -95,6 +97,7 @@ return view.extend({
 		this.searchInput = searchInput;
 		this.autoToggle = autoToggle;
 		this.entries = null;
+		this.meta = null;
 		linesSelect.addEventListener('change', function() { self.refreshLogs(); });
 		this.refreshLogs();
 		poll.add(function() {
@@ -117,6 +120,11 @@ return view.extend({
 			var res = r[0];
 			if (!tf.alive(self.node)) return;
 			if (r[1]) self.applyCrash(r[1]);
+			self.meta = {
+				events_file: res.events_file || '',
+				console_file: res.console_file || '',
+				console_included: !!res.console_included
+			};
 			var raw = res.log || '';
 			var rows = raw.split('\n');
 			var arr = [];
@@ -186,6 +194,42 @@ return view.extend({
 		return 'runtime';
 	},
 
+	// 来源统计：便于确认各来源是否真的读到内容
+	updateStat: function(entries, shown) {
+		var n = this.node;
+		if (!n) return;
+		var el = n.querySelector('#tf-log-stat');
+		if (!el) return;
+		var c = { runtime: 0, service: 0, control: 0, update: 0 };
+		for (var i = 0; i < entries.length; i++) {
+			var k = this.srcOf(entries[i]);
+			c[k] = (c[k] || 0) + 1;
+		}
+		el.textContent = _('Total %d').format(entries.length) +
+			(shown !== entries.length ? ' · ' + _('Showing %d').format(shown) : '') +
+			' · ' + _('Runtime') + ' ' + c.runtime +
+			' · ' + _('Service events') + ' ' + c.service +
+			' · ' + _('LuCI actions') + ' ' + c.control +
+			' · ' + _('Update & download') + ' ' + c.update;
+	},
+
+	// 日志来源信息：告诉用户在读哪个文件，便于确认程序内部日志是否已接入
+	updateSrcInfo: function() {
+		var n = this.node;
+		if (!n) return;
+		var el = n.querySelector('#tf-log-srcinfo');
+		if (!el) return;
+		var m = this.meta || {};
+		var parts = [];
+		if (m.events_file)
+			parts.push(_('Program log: ') + m.events_file);
+		else
+			parts.push(_('events.jsonl not found; showing program console output only.'));
+		if (m.console_included && m.console_file)
+			parts.push(_('Console output: ') + m.console_file);
+		el.textContent = parts.join('  ·  ');
+	},
+
 	renderLog: function() {
 		var self = this, n = self.node;
 		if (!n) return;
@@ -206,6 +250,8 @@ return view.extend({
 			}
 			out.push(e);
 		}
+		self.updateStat(entries, out.length);
+		self.updateSrcInfo();
 		if (!out.length) {
 			dom.content(pre, [ E('span', { 'class': 'tf-note' }, [
 				entries.length ? _('No matching log entries') : _('No logs yet. Start the service first.')
