@@ -8,7 +8,7 @@ RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
 INIT=/etc/init.d/trackferry
 CTL_BIN=/usr/bin/trackferry-download
 CHOWN_BIN="${TRACKFERRY_CHOWN:-chown}"
-STAT_BIN="${TRACKFERRY_STAT:-stat}"
+LS_BIN="${TRACKFERRY_LS:-ls}"
 CHMOD_BIN="${TRACKFERRY_CHMOD:-chmod}"
 PKG_NAME=trackferry
 
@@ -139,45 +139,68 @@ owner_warn() {
 	warn_once "owner:$d:$uid:$gid" "无法把目录 $d 交给运行身份 $uid:$gid（分区可能不支持修改属主或为只读）；TrackFerry 启动后会降权到该身份运行，若程序报 permission denied，请为该分区改用 uid=$uid、umask=000 的挂载参数，或把数据目录放到 ext4 分区"
 }
 
+# OpenWrt 默认 busybox 未编译 stat（BUSYBOX_DEFAULT_STAT=n），不能依赖 stat 命令。
+# 用 ls -ldn 输出取属主/属组/模式位（BusyBox 与 GNU coreutils 的 ls 都支持）：
+#   drwx------    2 0        0             4096 Dec 31 15:04 /path
+dir_meta() { # dir -> "uid gid mode"，失败返回非 0
+	local line
+	line=$("$LS_BIN" -ldn "$1" 2>/dev/null) || return 1
+	[ -n "$line" ] || return 1
+	set -- $line
+	[ $# -ge 4 ] || return 1
+	printf '%s %s %s' "$3" "$4" "$1"
+}
+
 # 降权身份能否「进入」该目录：只看路径上每一级目录的 x 搜索位（与 r/w 无关）
+# 取不到信息时按“能进入”处理，避免误改系统目录。
 dir_x_for() {
-	local d="$1" uid="$2" gid="$3" st own grp mode
-	st=$("$STAT_BIN" -c '%u %g %a' "$d" 2>/dev/null) || return 0
-	own=${st%% *}; st=${st#* }; grp=${st%% *}; mode=${st#* }
-	case "$mode" in ''|*[!0-7]*) return 0 ;; esac
-	if [ "$own" = "$uid" ]; then
-		[ $(( (0$mode) & 0100 )) -ne 0 ]
-	elif [ "$grp" = "$gid" ]; then
-		[ $(( (0$mode) & 0010 )) -ne 0 ]
+	local u="$2" g="$3" meta own grp mode c
+	meta=$(dir_meta "$1") || return 0
+	own=$(printf '%s' "$meta" | cut -d' ' -f1)
+	grp=$(printf '%s' "$meta" | cut -d' ' -f2)
+	mode=$(printf '%s' "$meta" | cut -d' ' -f3)
+	if [ "$own" = "$u" ]; then
+		c=$(printf '%s' "$mode" | cut -c4)
+	elif [ "$grp" = "$g" ]; then
+		c=$(printf '%s' "$mode" | cut -c7)
 	else
-		[ $(( (0$mode) & 0001 )) -ne 0 ]
+		c=$(printf '%s' "$mode" | cut -c10)
+	fi
+	case "$c" in x|s|t) return 0 ;; esac
+	return 1
+}
+
+# 给目录补上运行身份需要的 x 位：按属主/属组/其他只加对应的一位，不改 r/w
+add_x_for() { # dir uid gid
+	local d="$1" u="$2" g="$3" meta own="" grp=""
+	meta=$(dir_meta "$d" 2>/dev/null) || meta=""
+	if [ -n "$meta" ]; then
+		own=$(printf '%s' "$meta" | cut -d' ' -f1)
+		grp=$(printf '%s' "$meta" | cut -d' ' -f2)
+	fi
+	if [ "$own" = "$u" ]; then
+		"$CHMOD_BIN" u+x "$d" 2>/dev/null || true
+	elif [ "$grp" = "$g" ]; then
+		"$CHMOD_BIN" g+x "$d" 2>/dev/null || true
+	else
+		"$CHMOD_BIN" o+x "$d" 2>/dev/null || true
 	fi
 }
 
 # config.yaml 本身 0644 且属主正确仍报 permission denied，只可能是上级目录对降权身份
-# 没有 x（如用户手工创建的 /mnt/.../soft/trackferry 是 root 0700）。向上逐级检查，
-# 缺 x 只补对应的 x 位（不改读/写，也不递归），补不上则提示一次。
+# 没有 x（如挂载点根目录是 root 0700）。从目标目录向上逐级检查到 /（不含 /），
+# 缺 x 只补对应 x 位（不改读/写，也不递归），补不上则提示一次。
+# 测试可用 TRACKFERRY_TRAVERSE_STOP 指定排他的停止目录（该目录本身不检查）。
 ensure_traverse() { # dir uid gid
-	local d="$1" uid="$2" gid="$3" base stop dev pdev fixed="" dir
-	base="$d"
+	local d="$1" uid="$2" gid="$3" base="$1" stop fixed=""
 	stop="${TRACKFERRY_TRAVERSE_STOP:-}"
 	while [ -n "$base" ] && [ "$base" != "/" ] && [ "$base" != "." ]; do
 		[ -n "$stop" ] && [ "$base" = "$stop" ] && break
 		if [ -d "$base" ] && ! dir_x_for "$base" "$uid" "$gid"; then
-			if [ "$("$STAT_BIN" -c '%u' "$base" 2>/dev/null)" = "$uid" ]; then
-				"$CHMOD_BIN" u+x "$base" 2>/dev/null || true
-			elif [ "$("$STAT_BIN" -c '%g' "$base" 2>/dev/null)" = "$gid" ]; then
-				"$CHMOD_BIN" g+x "$base" 2>/dev/null || true
-			else
-				"$CHMOD_BIN" o+x "$base" 2>/dev/null || true
-			fi
+			add_x_for "$base" "$uid" "$gid"
 			dir_x_for "$base" "$uid" "$gid" || fixed="$fixed $base"
 		fi
-		dir=$(dirname "$base")
-		dev=$("$STAT_BIN" -c '%d' "$base" 2>/dev/null || true)
-		pdev=$("$STAT_BIN" -c '%d' "$dir" 2>/dev/null || true)
-		[ -n "$dev" ] && [ -n "$pdev" ] && [ "$dev" != "$pdev" ] && break
-		base="$dir"
+		base=$(dirname "$base")
 	done
 	[ -z "$fixed" ] && return 0
 	traverse_warn "$fixed" "$uid" "$gid"
@@ -194,13 +217,13 @@ align_dir() { # dir uid gid
 	local d="$1" uid="$2" gid="$3" cur
 	[ -d "$d" ] || return 0
 	"$CHMOD_BIN" 0755 "$d" 2>/dev/null || true
-	cur=$(stat -c '%u' "$d" 2>/dev/null || true)
+	cur=$(dir_meta "$d" 2>/dev/null | cut -d' ' -f1)
 	if [ "$cur" = "$uid" ]; then
 		"$CHOWN_BIN" "$uid:$gid" "$d" 2>/dev/null || true
 		return 0
 	fi
 	if "$CHOWN_BIN" -R "$uid:$gid" "$d" 2>/dev/null; then
-		cur=$(stat -c '%u' "$d" 2>/dev/null || true)
+		cur=$(dir_meta "$d" 2>/dev/null | cut -d' ' -f1)
 		[ -n "$cur" ] && [ "$cur" != "$uid" ] && owner_warn "$d" "$uid" "$gid"
 	else
 		owner_warn "$d" "$uid" "$gid"
@@ -675,12 +698,38 @@ console_to_jsonl() {
 	}' "$f" 2>/dev/null
 }
 
+# 取文件 mtime（epoch 秒）。OpenWrt 默认没有 stat，依次退回 find -printf、ls --full-time + date
+mtime_of() { # file -> epoch seconds
+	local f="$1" t="" s
+	if command -v stat >/dev/null 2>&1; then
+		t=$(stat -c %Y "$f" 2>/dev/null) || t=""
+		case "$t" in ''|*[!0-9]*) t="" ;; esac
+	fi
+	if [ -z "$t" ]; then
+		t=$(find "$f" -maxdepth 0 -printf '%T@\n' 2>/dev/null | cut -d. -f1)
+		case "$t" in ''|*[!0-9]*) t="" ;; esac
+	fi
+	if [ -z "$t" ]; then
+		s=$("$LS_BIN" -ld --full-time "$f" 2>/dev/null | awk '{print $6" "$7}')
+		if [ -n "$s" ]; then
+			t=$(date -D '%Y-%m-%d %H:%M:%S' -d "$s" +%s 2>/dev/null) || t=""
+			case "$t" in ''|*[!0-9]*) t="" ;; esac
+		fi
+	fi
+	[ -n "$t" ] || return 1
+	printf '%s' "$t"
+}
+
 # 判断 $1 是否比 $2 新 60 秒以上（用于判断 console.log 仍在增长而结构化日志未更新）
 newer_than() {
 	local a b
-	a=$(stat -c %Y "$1" 2>/dev/null) || return 1
-	b=$(stat -c %Y "$2" 2>/dev/null) || return 1
-	[ "$a" -gt "$((b + 60))" ] 2>/dev/null
+	a=$(mtime_of "$1") || a=""
+	b=$(mtime_of "$2") || b=""
+	if [ -n "$a" ] && [ -n "$b" ]; then
+		[ "$a" -gt "$((b + 60))" ] 2>/dev/null
+		return
+	fi
+	[ "$1" -nt "$2" ]
 }
 
 # 列出存放数据的存储挂载点（SD 卡 / U 盘 / 数据盘等），排除虚拟文件系统
@@ -740,7 +789,7 @@ find_events_dirs() {
 		for f in $flist; do
 			[ -s "$f" ] || continue
 			[ "$(dirname "$f")" = "$base" ] && continue
-			t=$(stat -c %Y "$f" 2>/dev/null || echo 0)
+			t=$(mtime_of "$f" 2>/dev/null || echo 0)
 			if [ -z "$best" ] || [ "$t" -gt "$best_t" ] 2>/dev/null; then
 				best="$f"; best_t="$t"
 			fi
@@ -822,7 +871,7 @@ do_logs() {
 			[ -s "$uf" ] && update_to_jsonl "$uf"
 			if [ "$take_console" = true ]; then
 				cincl=true
-				fts=$(stat -c %Y "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
+				fts=$(mtime_of "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
 				[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
 				console_to_jsonl "$cons" "$fts"
 			fi
@@ -873,7 +922,7 @@ do_logs() {
 			fi
 			if [ "$take_console" = true ]; then
 				cincl=true
-				fts=$(stat -c %Y "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
+				fts=$(mtime_of "$cons" 2>/dev/null | awk '{print strftime("%Y-%m-%dT%H:%M:%S", $1)}' 2>/dev/null)
 				[ -n "$fts" ] || fts=$(date '+%Y-%m-%dT%H:%M:%S' 2>/dev/null || echo '')
 				console_to_jsonl "$cons" "$fts" >> "$sd/out"
 			fi
