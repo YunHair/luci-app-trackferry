@@ -125,15 +125,18 @@ run_gid() {
 }
 
 # 无法修改属主（vfat/exfat 等不支持属主的分区、只读挂载）时提示一次，避免每次 prepare 刷日志
-owner_warn() {
-	local d="$1" uid="$2" gid="$3" key="owner:$d:$uid:$gid" last msg
-	last=$(cat "$RUN_DIR/owner_warn" 2>/dev/null || true)
-	[ "$last" = "$key" ] && return 0
-	printf '%s' "$key" > "$RUN_DIR/owner_warn" 2>/dev/null || true
-	msg="无法把数据目录 $d 交给运行身份 $uid:$gid（分区可能不支持修改属主或为只读）；TrackFerry 启动后会降权到该身份运行，若程序报 permission denied，请为该分区改用 uid=$uid、umask=000 的挂载参数，或把数据目录放到 ext4 分区"
+warn_once() { # key message
+	local key="$1" msg="$2" f="$RUN_DIR/warned"
+	grep -Fqx "$key" "$f" 2>/dev/null && return 0
+	printf '%s\n' "$key" >> "$f" 2>/dev/null || true
 	ctl_log warn "$msg"
 	logger -t "$PKG_NAME" "$msg" 2>/dev/null || true
 	printf '%s\n' "$msg" >&2
+}
+
+owner_warn() {
+	local d="$1" uid="$2" gid="$3"
+	warn_once "owner:$d:$uid:$gid" "无法把目录 $d 交给运行身份 $uid:$gid（分区可能不支持修改属主或为只读）；TrackFerry 启动后会降权到该身份运行，若程序报 permission denied，请为该分区改用 uid=$uid、umask=000 的挂载参数，或把数据目录放到 ext4 分区"
 }
 
 # 降权身份能否「进入」该目录：只看路径上每一级目录的 x 搜索位（与 r/w 无关）
@@ -181,14 +184,27 @@ ensure_traverse() { # dir uid gid
 }
 
 traverse_warn() {
-	local dirs="$1" uid="$2" gid="$3" key="trav:$1:$uid:$gid" last msg
-	last=$(cat "$RUN_DIR/owner_warn" 2>/dev/null || true)
-	[ "$last" = "$key" ] && return 0
-	printf '%s' "$key" > "$RUN_DIR/owner_warn" 2>/dev/null || true
-	msg="运行身份 $uid:$gid 也无法进入目录:$dirs（无法补上 x 权限，可能是只读挂载）；TrackFerry 读取配置/写入数据会报 permission denied，请手工执行 chmod o+x 或改用可写分区"
-	ctl_log warn "$msg"
-	logger -t "$PKG_NAME" "$msg" 2>/dev/null || true
-	printf '%s\n' "$msg" >&2
+	local dirs="$1" uid="$2" gid="$3"
+	warn_once "trav:$dirs:$uid:$gid" "运行身份 $uid:$gid 也无法进入目录:$dirs（无法补上 x 权限，可能是只读挂载）；TrackFerry 读取配置/写入数据会报 permission denied，请手工执行 chmod o+x 或改用可写分区"
+}
+
+# 三个目录（conf/data/cache）顶层统一：属主归运行身份、权限 0755。
+# 顶层属主不是运行身份时递归 chown（目录可能是 root 新建的 0700，缓存里也可能有 root 属主的旧文件）。
+align_dir() { # dir uid gid
+	local d="$1" uid="$2" gid="$3" cur
+	[ -d "$d" ] || return 0
+	"$CHMOD_BIN" 0755 "$d" 2>/dev/null || true
+	cur=$(stat -c '%u' "$d" 2>/dev/null || true)
+	if [ "$cur" = "$uid" ]; then
+		"$CHOWN_BIN" "$uid:$gid" "$d" 2>/dev/null || true
+		return 0
+	fi
+	if "$CHOWN_BIN" -R "$uid:$gid" "$d" 2>/dev/null; then
+		cur=$(stat -c '%u' "$d" 2>/dev/null || true)
+		[ -n "$cur" ] && [ "$cur" != "$uid" ] && owner_warn "$d" "$uid" "$gid"
+	else
+		owner_warn "$d" "$uid" "$gid"
+	fi
 }
 
 # ---------- 生成 config.yaml 与 /cache 软链 ----------
@@ -233,25 +249,16 @@ do_prepare() {
 		holiday=$(uci_get main holiday_url ''); [ -n "$holiday" ] && echo "holiday_url: $(yaml_quote "$holiday")"
 		echo "data_dir: $(yaml_quote "$ddir")"
 	} > "$cf"
-	chmod 0644 "$cf" 2>/dev/null || true
+	"$CHMOD_BIN" 0644 "$cf" 2>/dev/null || true
 
-	# 与官方降权身份（PUID:PGID，默认 10001:10001）对齐：config.yaml 要可读、数据目录要可写。
-	# 属主已是该身份时跳过递归（数据目录可能很大），只在首次/被 root 新建后才 chown -R。
-	local uid gid cur
+	# 与官方降权身份（PUID:PGID，默认 10001:10001）对齐：conf/data/cache 三个目录
+	# 都归该身份且为 0755，config.yaml 0644；顶层属主已是该身份时跳过递归（数据/缓存可能很大）。
+	local uid gid
 	uid=$(run_uid); gid=$(run_gid)
-	chmod 0755 "$bdir" 2>/dev/null || true
+	align_dir "$bdir" "$uid" "$gid"
+	align_dir "$ddir" "$uid" "$gid"
+	align_dir "$cdir" "$uid" "$gid"
 	"$CHOWN_BIN" "$uid:$gid" "$cf" 2>/dev/null || true
-	if [ -d "$ddir" ]; then
-		cur=$(stat -c '%u' "$ddir" 2>/dev/null || true)
-		if [ "$cur" != "$uid" ]; then
-			if "$CHOWN_BIN" -R "$uid:$gid" "$ddir" 2>/dev/null; then
-				cur=$(stat -c '%u' "$ddir" 2>/dev/null || true)
-				[ -n "$cur" ] && [ "$cur" != "$uid" ] && owner_warn "$ddir" "$uid" "$gid"
-			else
-				owner_warn "$ddir" "$uid" "$gid"
-			fi
-		fi
-	fi
 	# 路径上任何一级目录缺 x，降权身份都读不到 config.yaml（644 也没用），逐级补齐
 	ensure_traverse "$bdir" "$uid" "$gid"
 	ensure_traverse "$ddir" "$uid" "$gid"
