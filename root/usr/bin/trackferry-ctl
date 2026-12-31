@@ -8,6 +8,8 @@ RUN_DIR="${TRACKFERRY_RUN_DIR:-/var/run/trackferry}"
 INIT=/etc/init.d/trackferry
 CTL_BIN=/usr/bin/trackferry-download
 CHOWN_BIN="${TRACKFERRY_CHOWN:-chown}"
+STAT_BIN="${TRACKFERRY_STAT:-stat}"
+CHMOD_BIN="${TRACKFERRY_CHMOD:-chmod}"
 PKG_NAME=trackferry
 
 mkdir -p "$RUN_DIR" 2>/dev/null || true
@@ -134,6 +136,61 @@ owner_warn() {
 	printf '%s\n' "$msg" >&2
 }
 
+# 降权身份能否「进入」该目录：只看路径上每一级目录的 x 搜索位（与 r/w 无关）
+dir_x_for() {
+	local d="$1" uid="$2" gid="$3" st own grp mode
+	st=$("$STAT_BIN" -c '%u %g %a' "$d" 2>/dev/null) || return 0
+	own=${st%% *}; st=${st#* }; grp=${st%% *}; mode=${st#* }
+	case "$mode" in ''|*[!0-7]*) return 0 ;; esac
+	if [ "$own" = "$uid" ]; then
+		[ $(( (0$mode) & 0100 )) -ne 0 ]
+	elif [ "$grp" = "$gid" ]; then
+		[ $(( (0$mode) & 0010 )) -ne 0 ]
+	else
+		[ $(( (0$mode) & 0001 )) -ne 0 ]
+	fi
+}
+
+# config.yaml 本身 0644 且属主正确仍报 permission denied，只可能是上级目录对降权身份
+# 没有 x（如用户手工创建的 /mnt/.../soft/trackferry 是 root 0700）。向上逐级检查，
+# 缺 x 只补对应的 x 位（不改读/写，也不递归），补不上则提示一次。
+ensure_traverse() { # dir uid gid
+	local d="$1" uid="$2" gid="$3" base stop dev pdev fixed="" dir
+	base="$d"
+	stop="${TRACKFERRY_TRAVERSE_STOP:-}"
+	while [ -n "$base" ] && [ "$base" != "/" ] && [ "$base" != "." ]; do
+		[ -n "$stop" ] && [ "$base" = "$stop" ] && break
+		if [ -d "$base" ] && ! dir_x_for "$base" "$uid" "$gid"; then
+			if [ "$("$STAT_BIN" -c '%u' "$base" 2>/dev/null)" = "$uid" ]; then
+				"$CHMOD_BIN" u+x "$base" 2>/dev/null || true
+			elif [ "$("$STAT_BIN" -c '%g' "$base" 2>/dev/null)" = "$gid" ]; then
+				"$CHMOD_BIN" g+x "$base" 2>/dev/null || true
+			else
+				"$CHMOD_BIN" o+x "$base" 2>/dev/null || true
+			fi
+			dir_x_for "$base" "$uid" "$gid" || fixed="$fixed $base"
+		fi
+		dir=$(dirname "$base")
+		dev=$("$STAT_BIN" -c '%d' "$base" 2>/dev/null || true)
+		pdev=$("$STAT_BIN" -c '%d' "$dir" 2>/dev/null || true)
+		[ -n "$dev" ] && [ -n "$pdev" ] && [ "$dev" != "$pdev" ] && break
+		base="$dir"
+	done
+	[ -z "$fixed" ] && return 0
+	traverse_warn "$fixed" "$uid" "$gid"
+}
+
+traverse_warn() {
+	local dirs="$1" uid="$2" gid="$3" key="trav:$1:$uid:$gid" last msg
+	last=$(cat "$RUN_DIR/owner_warn" 2>/dev/null || true)
+	[ "$last" = "$key" ] && return 0
+	printf '%s' "$key" > "$RUN_DIR/owner_warn" 2>/dev/null || true
+	msg="运行身份 $uid:$gid 也无法进入目录:$dirs（无法补上 x 权限，可能是只读挂载）；TrackFerry 读取配置/写入数据会报 permission denied，请手工执行 chmod o+x 或改用可写分区"
+	ctl_log warn "$msg"
+	logger -t "$PKG_NAME" "$msg" 2>/dev/null || true
+	printf '%s\n' "$msg" >&2
+}
+
 # ---------- 生成 config.yaml 与 /cache 软链 ----------
 do_prepare() {
 	local bdir ddir cdir cf listen tv pub
@@ -195,6 +252,10 @@ do_prepare() {
 			fi
 		fi
 	fi
+	# 路径上任何一级目录缺 x，降权身份都读不到 config.yaml（644 也没用），逐级补齐
+	ensure_traverse "$bdir" "$uid" "$gid"
+	ensure_traverse "$ddir" "$uid" "$gid"
+	ensure_traverse "$cdir" "$uid" "$gid"
 	printf '%s' "$cf"
 }
 
